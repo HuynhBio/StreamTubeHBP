@@ -70,8 +70,8 @@ impl Snapshot {
         let incognito = p.is_incognito();
         Some(Snapshot {
             id: if incognito { "incognito".into() } else { video.id.clone() },
-            title: if incognito { "Stream Tube".into() } else { video.title.clone() },
-            channel: if incognito { String::new() } else { video.channel_name.clone() },
+            title: if incognito { "Stream Tube".into() } else { video.title.to_string() },
+            channel: if incognito { String::new() } else { video.channel_name.to_string() },
             duration: if live { 0.0 } else { p.duration.max(0.0).round() },
             rate: if moving { p.speed } else { 0.0 },
             speed: p.speed,
