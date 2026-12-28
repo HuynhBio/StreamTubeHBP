@@ -24,6 +24,7 @@ mod player;
 mod recommend;
 mod shortcuts;
 mod store;
+mod theme;
 #[cfg(windows)]
 mod tray;
 mod ui;
@@ -150,7 +151,9 @@ fn main() {
             player::preview::init(cx);
             perf::mark("preview init");
             let s = store::settings_snapshot();
-            cx.set_global(ui::Pal::new(s.ui_style, true, s.accent, s.background_opacity));
+            let custom = s.active_custom_theme_ref();
+            let init_dark = custom.map(|t| t.dark).unwrap_or(true);
+            cx.set_global(ui::Pal::with_custom(s.ui_style, init_dark, s.accent, s.background_opacity, custom));
             ui::apply_theme(None, cx);
             player::controller::init(cx);
             perf::mark("player init");

@@ -104,6 +104,10 @@ pub struct Settings {
     pub theme: String,
     #[serde(default = "default_bg_opacity")]
     pub background_opacity: f32,
+    #[serde(default)]
+    pub custom_themes: Vec<crate::theme::CustomTheme>,
+    #[serde(default)]
+    pub active_custom_theme: Option<String>,
     pub app_language: AppLanguage,
     pub accent: u32,
     pub start_page: String,
@@ -368,6 +372,8 @@ impl Default for Settings {
             ui_style: UiStyle::default(),
             theme: "dark".into(),
             background_opacity: BG_OPACITY_MAX,
+            custom_themes: Vec::new(),
+            active_custom_theme: None,
             app_language: AppLanguage::default(),
             accent: 0xff0033,
             start_page: "last".into(),
@@ -515,6 +521,18 @@ impl Default for Settings {
             hover_preview: true,
             shortcuts: HashMap::new(),
         }
+    }
+}
+
+impl Settings {
+    pub fn active_custom_theme_ref(&self) -> Option<&crate::theme::CustomTheme> {
+        let id = self.active_custom_theme.as_deref()?;
+        self.custom_themes.iter().find(|t| t.id == id)
+    }
+
+    pub fn active_custom_theme_mut(&mut self) -> Option<&mut crate::theme::CustomTheme> {
+        let id = self.active_custom_theme.as_deref()?.to_string();
+        self.custom_themes.iter_mut().find(|t| t.id == id)
     }
 }
 

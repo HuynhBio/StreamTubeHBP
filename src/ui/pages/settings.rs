@@ -58,6 +58,11 @@ pub struct SettingsPage {
     cap_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     bg_opacity_drag: Option<f32>,
     bg_opacity_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    theme_slot: Option<crate::theme::ThemeSlot>,
+    theme_drag: Option<(crate::theme::ThemeSlot, u8, Hsla)>,
+    theme_slider_bounds: [std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>; 4],
+    theme_hex: Entity<InputState>,
+    theme_hex_error: bool,
     search: Entity<InputState>,
     /// SponsorBlock contribution stats for the private ID (None while loading)
     sb_stats: Option<Result<crate::api::services::SbUserInfo, String>>,
@@ -145,6 +150,21 @@ impl SettingsPage {
                 cx.notify();
             }
         }));
+        let theme_hex = cx.new(|cx| InputState::new(window, cx).placeholder("#RRGGBB"));
+        subs.push(cx.subscribe_in(&theme_hex, window, |this: &mut Self, st, ev: &InputEvent, window, cx| {
+            match ev {
+                InputEvent::Change => {
+                    let raw = st.read(cx).value().to_string();
+                    this.theme_hex_error = !raw.trim().is_empty() && crate::theme::parse_hex_rgba(&raw).is_none();
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    let raw = st.read(cx).value().to_string();
+                    this.apply_hex_input(&raw, window, cx);
+                }
+                _ => {}
+            }
+        }));
         let mut page = Self {
             section: Section::General,
             focus: cx.focus_handle(),
@@ -170,6 +190,11 @@ impl SettingsPage {
             cap_bounds: std::rc::Rc::new(std::cell::Cell::new(Bounds::default())),
             bg_opacity_drag: None,
             bg_opacity_bounds: std::rc::Rc::new(std::cell::Cell::new(Bounds::default())),
+            theme_slot: None,
+            theme_drag: None,
+            theme_slider_bounds: std::array::from_fn(|_| std::rc::Rc::new(std::cell::Cell::new(Bounds::default()))),
+            theme_hex,
+            theme_hex_error: false,
             search,
             sb_stats: None,
             sb_serial: 0,
@@ -786,7 +811,15 @@ fn accent_swatches(cur: u32, cx: &App) -> Div {
                 .cursor_pointer()
                 .child(div().size_full().rounded_full().bg(rgb(c)).flex().items_center().justify_center().when(active, |d| d.child(icon("check").size_3().text_color(white()))))
                 .on_click(move |_, window, cx| {
-                    store::update_settings(|s| s.accent = c);
+                    store::update_settings(|s| {
+                        s.accent = c;
+                        if let Some(ct) = s.active_custom_theme_mut() {
+                            let r = ((c >> 16) & 0xff) as u8;
+                            let g = ((c >> 8) & 0xff) as u8;
+                            let b = (c & 0xff) as u8;
+                            ct.colors.accent = Some(crate::theme::format_hex_rgba(r, g, b, 255));
+                        }
+                    });
                     after_change("accent", window, cx);
                     crate::ui::app_icon::apply(cx);
                 }),
@@ -954,6 +987,745 @@ impl SettingsPage {
             after_change("bg-opacity", window, cx);
             cx.notify();
         }
+    }
+
+    /// Ensures a custom theme is active (auto-creating one from the current palette if Built-in is selected),
+    /// updates `slot` to `hex`, and applies the theme live across all windows.
+    fn commit_slot_hex(&mut self, slot: crate::theme::ThemeSlot, hex: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let p_now = pal(cx);
+        let snap_colors = p_now.snapshot_colors();
+        let snap_dark = p_now.dark;
+        let snap_style = p_now.style;
+        let snap_opacity = p_now.bg_opacity;
+        store::update_settings(|s| {
+            if s.active_custom_theme_ref().is_none() {
+                let mut idx = 1usize;
+                let base_name = t("Custom theme").to_string();
+                let mut name = base_name.clone();
+                while s.custom_themes.iter().any(|ct| ct.name == name) {
+                    idx += 1;
+                    name = format!("{base_name} {idx}");
+                }
+                let id = crate::theme::new_theme_id();
+                s.custom_themes.push(crate::theme::CustomTheme {
+                    id: id.clone(),
+                    name,
+                    dark: snap_dark,
+                    ui_style: Some(snap_style),
+                    background_opacity: Some(snap_opacity),
+                    colors: snap_colors.clone(),
+                });
+                s.active_custom_theme = Some(id);
+            }
+            if let Some(ct) = s.active_custom_theme_mut() {
+                slot.set(&mut ct.colors, hex.clone());
+            }
+        });
+        after_change("custom-theme", window, cx);
+        let resolved_hex = crate::theme::hsla_to_hex(pal(cx).slot_color(slot));
+        self.theme_hex_error = false;
+        self.theme_hex.update(cx, |i, cx| i.set_value(resolved_hex, window, cx));
+        cx.notify();
+    }
+
+    fn apply_hex_input(&mut self, raw: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(slot) = self.theme_slot else {
+            return;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            self.commit_slot_hex(slot, None, window, cx);
+            return;
+        }
+        if let Some((r, g, b, a)) = crate::theme::parse_hex_rgba(trimmed) {
+            let formatted = crate::theme::format_hex_rgba(r, g, b, a);
+            self.theme_hex_error = false;
+            self.commit_slot_hex(slot, Some(formatted), window, cx);
+        } else {
+            self.theme_hex_error = true;
+            toast(cx, t("Invalid hex color (use #RRGGBB or #RRGGBBAA)"));
+            cx.notify();
+        }
+    }
+
+    fn preview_slot_hsla(&mut self, slot: crate::theme::ThemeSlot, c: Hsla, window: &mut Window, cx: &mut Context<Self>) {
+        let hex = crate::theme::hsla_to_hex(c);
+        let p_now = pal(cx);
+        let s = store::settings_snapshot();
+        let mut draft = s.active_custom_theme_ref().cloned().unwrap_or_else(|| crate::theme::CustomTheme {
+            id: "preview".into(),
+            name: "Preview".into(),
+            dark: p_now.dark,
+            ui_style: Some(p_now.style),
+            background_opacity: Some(p_now.bg_opacity),
+            colors: p_now.snapshot_colors(),
+        });
+        slot.set(&mut draft.colors, Some(hex.clone()));
+        crate::ui::preview_custom_theme(&draft, cx);
+        self.theme_hex_error = false;
+        self.theme_hex.update(cx, |i, cx| i.set_value(hex, window, cx));
+        cx.notify();
+    }
+
+    fn finish_theme_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((slot, _, c)) = self.theme_drag.take() {
+            let hex = crate::theme::hsla_to_hex(c);
+            self.commit_slot_hex(slot, Some(hex), window, cx);
+        }
+    }
+
+    fn render_custom_themes_group(&self, s: &Settings, cx: &mut Context<Self>) -> Option<Div> {
+        use crate::theme::{CURATED_SWATCHES, CustomTheme, ThemeSlot, ThemeSlotGroup};
+        let p = pal(cx);
+        let active_id = s.active_custom_theme.clone();
+        let active_theme = s.active_custom_theme_ref().cloned();
+        let custom_themes = s.custom_themes.clone();
+        let selected_slot = self.theme_slot;
+        let hex_err = self.theme_hex_error;
+        let drag_state = self.theme_drag;
+
+        group(
+            "Custom themes",
+            |c, cx| {
+                // 1. Theme library bar (Built-in + saved custom themes)
+                let is_builtin = active_id.is_none();
+                let mut library = div().flex().flex_wrap().items_center().gap_2();
+                library = library.child(
+                    div()
+                        .id("ct-builtin")
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .h_8()
+                        .rounded(p.metrics.radius_control)
+                        .border_1()
+                        .border_color(if is_builtin { p.accent } else { p.border_subtle })
+                        .bg(if is_builtin { p.accent_soft } else { p.canvas })
+                        .text_xs()
+                        .font_weight(if is_builtin { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                        .text_color(if is_builtin { p.text_primary } else { p.text_secondary })
+                        .cursor_pointer()
+                        .hover(move |st| st.bg(if is_builtin { p.accent_soft } else { p.surface_3 }))
+                        .child(icon("sparkles").size_3p5().text_color(if is_builtin { p.accent } else { p.text_muted }))
+                        .child(t("Built-in").to_string())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            store::update_settings(|s| s.active_custom_theme = None);
+                            after_change("custom-theme", window, cx);
+                            if let Some(slot) = this.theme_slot {
+                                let hex = crate::theme::hsla_to_hex(pal(cx).slot_color(slot));
+                                this.theme_hex.update(cx, |i, cx| i.set_value(hex, window, cx));
+                            }
+                            cx.notify();
+                        })),
+                );
+                for (idx, ct) in custom_themes.iter().enumerate() {
+                    let is_act = active_id.as_deref() == Some(ct.id.as_str());
+                    let tid = ct.id.clone();
+                    let style_opt = ct.ui_style;
+                    let op_opt = ct.background_opacity;
+                    let dot_canvas = ct.colors.canvas.as_deref().and_then(crate::theme::hex_to_hsla).unwrap_or(p.canvas);
+                    let dot_s2 = ct.colors.surface_2.as_deref().and_then(crate::theme::hex_to_hsla).unwrap_or(p.surface_2);
+                    let dot_acc = ct.colors.accent.as_deref().and_then(crate::theme::hex_to_hsla).unwrap_or(p.accent);
+                    library = library.child(
+                        div()
+                            .id(SharedString::from(format!("ct-item-{idx}")))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_3()
+                            .h_8()
+                            .rounded(p.metrics.radius_control)
+                            .border_1()
+                            .border_color(if is_act { p.accent } else { p.border_subtle })
+                            .bg(if is_act { p.accent_soft } else { p.canvas })
+                            .text_xs()
+                            .font_weight(if is_act { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                            .text_color(if is_act { p.text_primary } else { p.text_secondary })
+                            .cursor_pointer()
+                            .hover(move |st| st.bg(if is_act { p.accent_soft } else { p.surface_3 }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_0p5()
+                                    .child(div().size(px(8.)).rounded_full().bg(dot_canvas).border_1().border_color(p.border_strong))
+                                    .child(div().size(px(8.)).rounded_full().bg(dot_s2).border_1().border_color(p.border_strong))
+                                    .child(div().size(px(8.)).rounded_full().bg(dot_acc)),
+                            )
+                            .child(ct.name.clone())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let tid2 = tid.clone();
+                                store::update_settings(|s| {
+                                    s.active_custom_theme = Some(tid2);
+                                    if let Some(st) = style_opt {
+                                        s.ui_style = st;
+                                    }
+                                    if let Some(op) = op_opt {
+                                        s.background_opacity = store::clamp_bg_opacity(op);
+                                    }
+                                });
+                                after_change("custom-theme", window, cx);
+                                if let Some(slot) = this.theme_slot {
+                                    let hex = crate::theme::hsla_to_hex(pal(cx).slot_color(slot));
+                                    this.theme_hex.update(cx, |i, cx| i.set_value(hex, window, cx));
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+
+                // 2. Action buttons: New / Import / Export / Duplicate / Rename / Reset / Delete
+                let export_theme_snap = active_theme.clone().unwrap_or_else(|| CustomTheme {
+                    id: crate::theme::new_theme_id(),
+                    name: format!("{} ({})", p.style.label(), if p.dark { "Dark" } else { "Light" }),
+                    dark: p.dark,
+                    ui_style: Some(p.style),
+                    background_opacity: Some(p.bg_opacity),
+                    colors: p.snapshot_colors(),
+                });
+                let mut actions = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        pill("ct-new", Some("plus"), "New theme", cx).on_click(cx.listener(|_, _, window, cx| {
+                            crate::ui::app::prompt_text("New custom theme", "Theme name", window, cx, |name, window, cx| {
+                                let p_cur = pal(cx);
+                                let id = crate::theme::new_theme_id();
+                                let ct = CustomTheme {
+                                    id: id.clone(),
+                                    name: name.trim().to_string(),
+                                    dark: p_cur.dark,
+                                    ui_style: Some(p_cur.style),
+                                    background_opacity: Some(p_cur.bg_opacity),
+                                    colors: p_cur.snapshot_colors(),
+                                };
+                                store::update_settings(|s| {
+                                    s.custom_themes.push(ct);
+                                    s.active_custom_theme = Some(id);
+                                });
+                                after_change("custom-theme", window, cx);
+                                toast(cx, t("Custom theme created"));
+                            });
+                        })),
+                    )
+                    .child(
+                        pill("ct-import", Some("upload"), "Import theme…", cx).on_click(|_, window, cx| {
+                            let rx = cx.prompt_for_paths(PathPromptOptions {
+                                files: true,
+                                directories: false,
+                                multiple: false,
+                                prompt: Some(t("Import theme").into()),
+                            });
+                            let win_handle = window.window_handle();
+                            cx.spawn(async move |cx| {
+                                if let Ok(Ok(Some(paths))) = rx.await
+                                    && let Some(path) = paths.into_iter().next()
+                                {
+                                    let res = blocking(move || crate::theme::import_theme_from_path(&path)).await;
+                                    cx.update(|cx| match res {
+                                        Ok(mut theme) => {
+                                            let imported_name = theme.name.clone();
+                                            let style_opt = theme.ui_style;
+                                            let op_opt = theme.background_opacity;
+                                            store::update_settings(|s| {
+                                                if s.custom_themes.iter().any(|t| t.id == theme.id) {
+                                                    theme.id = crate::theme::new_theme_id();
+                                                }
+                                                let id = theme.id.clone();
+                                                s.custom_themes.push(theme);
+                                                s.active_custom_theme = Some(id);
+                                                if let Some(st) = style_opt {
+                                                    s.ui_style = st;
+                                                }
+                                                if let Some(op) = op_opt {
+                                                    s.background_opacity = store::clamp_bg_opacity(op);
+                                                }
+                                            });
+                                            let _ = win_handle.update(cx, |_, window, cx| {
+                                                after_change("custom-theme", window, cx);
+                                            });
+                                            toast(cx, tf!("Imported theme “{0}”", imported_name));
+                                        }
+                                        Err(e) => toast(cx, tf!("Import failed: {0}", e)),
+                                    });
+                                }
+                            })
+                            .detach();
+                        }),
+                    )
+                    .child(
+                        pill("ct-export", Some("download"), "Export theme…", cx).on_click(move |_, _, cx| {
+                            let theme_to_save = export_theme_snap.clone();
+                            let filename = crate::theme::export_filename(&theme_to_save.name);
+                            let dir = dirs::document_dir().unwrap_or_else(std::env::temp_dir);
+                            let rx = cx.prompt_for_new_path(&dir, Some(&filename));
+                            cx.spawn(async move |cx| {
+                                if let Ok(Ok(Some(path))) = rx.await {
+                                    let p2 = path.clone();
+                                    let res = blocking(move || crate::theme::export_theme_to_path(&theme_to_save, &p2)).await;
+                                    cx.update(|cx| match res {
+                                        Ok(()) => toast(cx, tf!("Exported to {0}", path.display())),
+                                        Err(e) => toast(cx, tf!("Export failed: {0}", e)),
+                                    });
+                                }
+                            })
+                            .detach();
+                        }),
+                    );
+
+                if let Some(cur_ct) = active_theme.clone() {
+                    let cur_dark = cur_ct.dark;
+                    let cur_name = cur_ct.name.clone();
+                    let cur_id = cur_ct.id.clone();
+                    actions = actions
+                        .child(
+                            pill("ct-mode", Some(if cur_dark { "moon" } else { "sun" }), if cur_dark { "Dark" } else { "Light" }, cx)
+                                .on_click(cx.listener(move |_, _, window, cx| {
+                                    store::update_settings(|s| {
+                                        if let Some(ct) = s.active_custom_theme_mut() {
+                                            ct.dark = !ct.dark;
+                                        }
+                                    });
+                                    after_change("custom-theme", window, cx);
+                                })),
+                        )
+                        .child(
+                            pill("ct-dup", Some("copy"), "Duplicate", cx).on_click(cx.listener(|_, _, window, cx| {
+                                store::update_settings(|s| {
+                                    if let Some(mut copy) = s.active_custom_theme_ref().cloned() {
+                                        copy.id = crate::theme::new_theme_id();
+                                        copy.name = format!("{} (copy)", copy.name);
+                                        let id = copy.id.clone();
+                                        s.custom_themes.push(copy);
+                                        s.active_custom_theme = Some(id);
+                                    }
+                                });
+                                after_change("custom-theme", window, cx);
+                            })),
+                        )
+                        .child(
+                            pill("ct-rename", Some("pencil"), "Rename", cx).on_click(cx.listener(move |_, _, window, cx| {
+                                crate::ui::app::prompt_text("Rename theme", &cur_name, window, cx, |new_name, window, cx| {
+                                    let trimmed = new_name.trim().to_string();
+                                    if !trimmed.is_empty() {
+                                        store::update_settings(|s| {
+                                            if let Some(ct) = s.active_custom_theme_mut() {
+                                                ct.name = trimmed;
+                                            }
+                                        });
+                                        after_change("custom-theme", window, cx);
+                                    }
+                                });
+                            })),
+                        )
+                        .child(
+                            pill("ct-reset", Some("rotate-ccw"), "Reset colors", cx).on_click(cx.listener(|this, _, window, cx| {
+                                store::update_settings(|s| {
+                                    if let Some(ct) = s.active_custom_theme_mut() {
+                                        ct.colors = crate::theme::ThemeColors::default();
+                                    }
+                                });
+                                after_change("custom-theme", window, cx);
+                                if let Some(slot) = this.theme_slot {
+                                    let hex = crate::theme::hsla_to_hex(pal(cx).slot_color(slot));
+                                    this.theme_hex.update(cx, |i, cx| i.set_value(hex, window, cx));
+                                }
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            pill("ct-del", Some("trash-2"), "Delete", cx).on_click(cx.listener(move |_, _, window, cx| {
+                                let del_id = cur_id.clone();
+                                crate::ui::app::confirm(
+                                    "Delete custom theme?",
+                                    "This cannot be undone.",
+                                    "Delete",
+                                    window,
+                                    cx,
+                                    move |window, cx| {
+                                        store::update_settings(|s| {
+                                            s.custom_themes.retain(|t| t.id != del_id);
+                                            if s.active_custom_theme.as_deref() == Some(del_id.as_str()) {
+                                                s.active_custom_theme = None;
+                                            }
+                                        });
+                                        after_change("custom-theme", window, cx);
+                                    },
+                                );
+                            })),
+                        );
+                }
+
+                // 3. All 14 UI component color tiles grouped into 4 categories
+                let mut groups_col = div().flex().flex_col().gap_3();
+                for &grp in ThemeSlotGroup::ALL {
+                    let mut grid_el = div().flex().flex_wrap().gap_2();
+                    for &slot in ThemeSlot::ALL.iter().filter(|s| s.group() == grp) {
+                        let is_selected = selected_slot == Some(slot);
+                        let color = drag_state
+                            .filter(|(s, _, _)| *s == slot)
+                            .map(|(_, _, c)| c)
+                            .unwrap_or_else(|| p.slot_color(slot));
+                        let hex_label = crate::theme::hsla_to_hex(color);
+                        let is_overridden = active_theme.as_ref().is_some_and(|ct| slot.get(&ct.colors).is_some());
+                        grid_el = grid_el.child(
+                            div()
+                                .id(SharedString::from(format!("ct-slot-{}", slot.key())))
+                                .flex()
+                                .items_center()
+                                .gap_2p5()
+                                .w(px(244.))
+                                .px_2p5()
+                                .py_2()
+                                .rounded(p.metrics.radius_control)
+                                .border_1()
+                                .border_color(if is_selected { p.accent } else { p.border_subtle })
+                                .bg(if is_selected { p.accent_soft } else { p.canvas })
+                                .cursor_pointer()
+                                .hover(move |st| st.bg(if is_selected { p.accent_soft } else { p.surface_3 }))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .size(px(26.))
+                                        .rounded(p.metrics.radius_control)
+                                        .bg(color)
+                                        .border_1()
+                                        .border_color(p.border_strong),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(p.text_primary)
+                                                .truncate()
+                                                .child(t(slot.label()).to_string()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .text_size(rems(0.6875))
+                                                .text_color(p.text_muted)
+                                                .child(hex_label)
+                                                .when(is_overridden, |d| {
+                                                    d.child(div().size(px(5.)).rounded_full().bg(p.accent))
+                                                }),
+                                        ),
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if this.theme_slot == Some(slot) {
+                                        this.theme_slot = None;
+                                        this.theme_drag = None;
+                                    } else {
+                                        this.theme_slot = Some(slot);
+                                        this.theme_drag = None;
+                                        this.theme_hex_error = false;
+                                        let hex = crate::theme::hsla_to_hex(pal(cx).slot_color(slot));
+                                        this.theme_hex.update(cx, |i, cx| i.set_value(hex, window, cx));
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    groups_col = groups_col.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .text_size(rems(0.6875))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text_muted)
+                                    .child(t(grp.label()).to_uppercase()),
+                            )
+                            .child(grid_el),
+                    );
+                }
+
+                // 4. Inline Color Picker + Manual Hex Input + 28-color Palette for the selected slot
+                let editor = selected_slot.map(|slot| {
+                    let cur_color = drag_state
+                        .filter(|(s, _, _)| *s == slot)
+                        .map(|(_, _, c)| c)
+                        .unwrap_or_else(|| p.slot_color(slot));
+                    let (h, sat, l, a) = (
+                        cur_color.h.rem_euclid(1.0),
+                        cur_color.s.clamp(0.0, 1.0),
+                        cur_color.l.clamp(0.0, 1.0),
+                        cur_color.a.clamp(0.0, 1.0),
+                    );
+                    let make_slider = |ch: u8, label: &'static str, val: f32, val_text: String, track: Div, cx: &mut Context<Self>| {
+                        let bounds = self.theme_slider_bounds[ch as usize].clone();
+                        let frac_for = move |this: &Self, x: Pixels| {
+                            let b = this.theme_slider_bounds[ch as usize].get();
+                            let w: f32 = b.size.width.into();
+                            let dx: f32 = (x - b.origin.x).into();
+                            if w > 0.0 { (dx / w).clamp(0.0, 1.0) } else { val }
+                        };
+                        let updated_hsla = move |base: Hsla, f: f32| match ch {
+                            0 => hsla(f, base.s.max(0.01), base.l.clamp(0.05, 0.95), base.a),
+                            1 => hsla(base.h, f, base.l, base.a),
+                            2 => hsla(base.h, base.s, f, base.a),
+                            _ => hsla(base.h, base.s, base.l, f),
+                        };
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(div().w(px(72.)).flex_none().text_xs().text_color(p.text_secondary).child(t(label).to_string()))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("ct-sl-{ch}")))
+                                    .relative()
+                                    .flex_1()
+                                    .py_2()
+                                    .cursor_pointer()
+                                    .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full())
+                                    .child(
+                                        track
+                                            .relative()
+                                            .w_full()
+                                            .h(px(10.))
+                                            .rounded_full()
+                                            .border_1()
+                                            .border_color(p.border_strong)
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .top(px(-4.))
+                                                    .left(relative(val))
+                                                    .ml(px(-8.))
+                                                    .size(px(16.))
+                                                    .rounded_full()
+                                                    .bg(white())
+                                                    .border_2()
+                                                    .border_color(black())
+                                                    .shadow_sm(),
+                                            ),
+                                    )
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                            let base = this.theme_drag.map(|(_, _, c)| c).unwrap_or_else(|| pal(cx).slot_color(slot));
+                                            let f = frac_for(this, ev.position.x);
+                                            let next = updated_hsla(base, f);
+                                            this.theme_drag = Some((slot, ch, next));
+                                            this.preview_slot_hsla(slot, next, window, cx);
+                                        }),
+                                    )
+                                    .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, window, cx| {
+                                        if !matches!(this.theme_drag, Some((s, c, _)) if s == slot && c == ch) {
+                                            return;
+                                        }
+                                        if ev.pressed_button != Some(MouseButton::Left) {
+                                            this.finish_theme_drag(window, cx);
+                                            return;
+                                        }
+                                        let base = this.theme_drag.map(|(_, _, c)| c).unwrap_or_else(|| pal(cx).slot_color(slot));
+                                        let f = frac_for(this, ev.position.x);
+                                        let next = updated_hsla(base, f);
+                                        this.theme_drag = Some((slot, ch, next));
+                                        this.preview_slot_hsla(slot, next, window, cx);
+                                    }))
+                                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, window, cx| this.finish_theme_drag(window, cx)))
+                                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, window, cx| this.finish_theme_drag(window, cx))),
+                            )
+                            .child(div().w_12().flex_none().text_right().text_xs().text_color(p.text_muted).child(val_text))
+                    };
+
+                    // Rainbow hue track built from 6 seamless linear-gradient stops
+                    let hue_track = div()
+                        .flex()
+                        .overflow_hidden()
+                        .child(div().flex_1().h_full().bg(linear_gradient(90., linear_color_stop(rgb(0xff0000), 0.), linear_color_stop(rgb(0xffff00), 1.))))
+                        .child(div().flex_1().h_full().bg(linear_gradient(90., linear_color_stop(rgb(0xffff00), 0.), linear_color_stop(rgb(0x00ff00), 1.))))
+                        .child(div().flex_1().h_full().bg(linear_gradient(90., linear_color_stop(rgb(0x00ff00), 0.), linear_color_stop(rgb(0x00ffff), 1.))))
+                        .child(div().flex_1().h_full().bg(linear_gradient(90., linear_color_stop(rgb(0x00ffff), 0.), linear_color_stop(rgb(0x0000ff), 1.))))
+                        .child(div().flex_1().h_full().bg(linear_gradient(90., linear_color_stop(rgb(0x0000ff), 0.), linear_color_stop(rgb(0xff00ff), 1.))))
+                        .child(div().flex_1().h_full().bg(linear_gradient(90., linear_color_stop(rgb(0xff00ff), 0.), linear_color_stop(rgb(0xff0000), 1.))));
+                    let sat_track = div().bg(linear_gradient(
+                        90.,
+                        linear_color_stop(hsla(h, 0.0, l.clamp(0.15, 0.85), 1.0), 0.),
+                        linear_color_stop(hsla(h, 1.0, l.clamp(0.15, 0.85), 1.0), 1.),
+                    ));
+                    let light_track = div()
+                        .flex()
+                        .overflow_hidden()
+                        .child(div().flex_1().h_full().bg(linear_gradient(90., linear_color_stop(black(), 0.), linear_color_stop(hsla(h, sat.max(0.15), 0.5, 1.0), 1.))))
+                        .child(div().flex_1().h_full().bg(linear_gradient(90., linear_color_stop(hsla(h, sat.max(0.15), 0.5, 1.0), 0.), linear_color_stop(white(), 1.))));
+                    let alpha_track = div().bg(linear_gradient(
+                        90.,
+                        linear_color_stop(hsla(h, sat, l, 0.0), 0.),
+                        linear_color_stop(hsla(h, sat, l, 1.0), 1.),
+                    ));
+
+                    let mut swatches = div().flex().flex_wrap().gap_1p5();
+                    for (si, &hex_u32) in CURATED_SWATCHES.iter().enumerate() {
+                        let r = ((hex_u32 >> 16) & 0xff) as u8;
+                        let g = ((hex_u32 >> 8) & 0xff) as u8;
+                        let b = (hex_u32 & 0xff) as u8;
+                        let sw_hex = crate::theme::format_hex_rgba(r, g, b, 255);
+                        swatches = swatches.child(
+                            div()
+                                .id(SharedString::from(format!("ct-sw-{si}")))
+                                .size(px(24.))
+                                .rounded(p.metrics.radius_control)
+                                .bg(rgb(hex_u32))
+                                .border_1()
+                                .border_color(p.border_strong)
+                                .cursor_pointer()
+                                .hover(|st| st.opacity(0.85))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.theme_drag = None;
+                                    this.commit_slot_hex(slot, Some(sw_hex.clone()), window, cx);
+                                })),
+                        );
+                    }
+
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .p_4()
+                        .rounded(p.metrics.radius_card)
+                        .bg(p.canvas)
+                        .border_1()
+                        .border_color(p.border_strong)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2p5()
+                                        .child(
+                                            div()
+                                                .size(px(32.))
+                                                .rounded(p.metrics.radius_control)
+                                                .bg(cur_color)
+                                                .border_1()
+                                                .border_color(p.border_strong),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text_primary).child(t(slot.label()).to_string()))
+                                                .child(div().text_xs().text_color(p.text_muted).child(slot.key())),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            pill("ct-slot-reset", Some("rotate-ccw"), "Reset", cx).on_click(cx.listener(move |this, _, window, cx| {
+                                                this.theme_drag = None;
+                                                this.commit_slot_hex(slot, None, window, cx);
+                                            })),
+                                        )
+                                        .child(icon_button("ct-slot-close", "x", cx).on_click(cx.listener(|this, _, _, cx| {
+                                            this.theme_slot = None;
+                                            this.theme_drag = None;
+                                            cx.notify();
+                                        }))),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(p.text_secondary).child("Hex"))
+                                .child(
+                                    div()
+                                        .w(px(150.))
+                                        .px_2p5()
+                                        .py_1()
+                                        .rounded(p.metrics.radius_control)
+                                        .border_1()
+                                        .border_color(if hex_err { rgb(0xef4444).into() } else { p.border_strong })
+                                        .bg(p.surface_2)
+                                        .child(Input::new(&self.theme_hex).appearance(false)),
+                                )
+                                .child(
+                                    div()
+                                        .id("ct-hex-apply")
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .h_8()
+                                        .px_3()
+                                        .rounded(p.metrics.radius_control)
+                                        .bg(p.accent)
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(white())
+                                        .cursor_pointer()
+                                        .hover(|st| st.opacity(0.9))
+                                        .child(icon("check").size_3p5().text_color(white()))
+                                        .child(t("Apply"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            let raw = this.theme_hex.read(cx).value().to_string();
+                                            this.apply_hex_input(&raw, window, cx);
+                                        })),
+                                )
+                                .when(hex_err, |d| {
+                                    d.child(div().text_xs().text_color(rgb(0xef4444)).child(t("Invalid hex color (use #RRGGBB or #RRGGBBAA)")))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(make_slider(0, "Hue", h, format!("{}°", (h * 360.0).round() as u32), hue_track, cx))
+                                .child(make_slider(1, "Saturation", sat, format!("{}%", (sat * 100.0).round() as u32), sat_track, cx))
+                                .child(make_slider(2, "Lightness", l, format!("{}%", (l * 100.0).round() as u32), light_track, cx))
+                                .child(make_slider(3, "Opacity", a, format!("{}%", (a * 100.0).round() as u32), alpha_track, cx)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(p.text_secondary).child(t("Color palette").to_string()))
+                                .child(swatches),
+                        )
+                });
+
+                c.child(stacked_row(
+                    "Theme presets",
+                    "Create, switch, import, or export custom themes as JSON",
+                    div().flex().flex_col().gap_2p5().child(library).child(actions),
+                    cx,
+                ))
+                .child(stacked_row(
+                    "Component colors",
+                    "Click any UI element to pick a color from the palette, adjust sliders, or enter a hex code",
+                    div().flex().flex_col().gap_3().child(groups_col).children(editor),
+                    cx,
+                ))
+            },
+            cx,
+        )
     }
 
     fn finish_caption_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1487,7 +2259,10 @@ impl SettingsPage {
                 .child(row(
                     "Theme",
                     "",
-                    self.choice("theme", &[("dark".to_string(), "Dark"), ("light".to_string(), "Light"), ("system".to_string(), "System")], s.theme.clone(), |s, v| s.theme = v, cx),
+                    self.choice("theme", &[("dark".to_string(), "Dark"), ("light".to_string(), "Light"), ("system".to_string(), "System")], s.theme.clone(), |s, v| {
+                        s.theme = v;
+                        s.active_custom_theme = None;
+                    }, cx),
                     cx,
                 ))
                 .child(row(
@@ -1579,7 +2354,16 @@ impl SettingsPage {
             cx,
         );
 
-        div().flex().flex_col().gap_5().children(account_group).children(appearance_group).children(locale_group)
+        let custom_themes_group = self.render_custom_themes_group(&s, cx);
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .children(account_group)
+            .children(appearance_group)
+            .children(custom_themes_group)
+            .children(locale_group)
     }
 
     fn player(&self, cx: &mut Context<Self>) -> Div {
