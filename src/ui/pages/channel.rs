@@ -551,12 +551,13 @@ impl Render for ChannelPage {
             if list.is_empty() {
                 empty_state(empty_ic, "This channel has no content here", "", cx).into_any_element()
             } else {
-                let (_, w) = grid_columns(width, 280.0, window.rem_size());
+                let (_, w) = grid_columns(width, 280.0, cx);
                 grid(
                     list.iter()
                         .map(|v| grid_item(&Item::Video(v.clone()), w, false, cx))
                         .collect(),
                     width,
+                    cx,
                 )
                 .into_any_element()
             }
@@ -584,12 +585,13 @@ impl Render for ChannelPage {
                     if items.is_empty() {
                         empty_state("video-off", "This channel has no content here", "", cx).into_any_element()
                     } else if tab_kind == "shorts" && self.searching.is_none() {
-                        let (cols, w) = grid_columns(width, 200.0, window.rem_size());
+                        let (cols, w) = grid_columns(width, 200.0, cx);
                         let cols = cols.max(1);
                         let ch_shorts: Arc<Vec<VideoItem>> =
                             Arc::new(items.iter().filter_map(|i| i.as_video().cloned()).collect());
                         let ch_cont = self.continuation.clone();
-                        let row_h = f32::from(w) * (16.0 / 9.0) + f32::from(window.rem_size()) * 4.5 + f32::from(grid_row_gap());
+                        let row_gap = grid_row_gap(cx);
+                        let row_h = f32::from(shorts_row_height_estimate(w, window.rem_size(), cx));
                         let total_rows = ch_shorts.len().div_ceil(cols);
                         let (start_row, end_row, top_sp, bot_sp, marker) =
                             Self::grid_window(&self.scroll, &self.grid_top_y, total_rows, row_h);
@@ -616,7 +618,7 @@ impl Render for ChannelPage {
                                     shorts_card_with_prepare(v, w, Some(prep), cx)
                                 })
                                 .collect();
-                            col = col.child(grid(row_els, width).flex_nowrap().pb(grid_row_gap()));
+                            col = col.child(grid(row_els, width, cx).flex_nowrap().pb(row_gap));
                         }
                         if bot_sp > 0.0 {
                             col = col.child(div().flex_none().h(px(bot_sp)));
@@ -626,10 +628,11 @@ impl Render for ChannelPage {
                         }
                         col.into_any_element()
                     } else {
-                        let (cols, w) = grid_columns(width, 280.0, window.rem_size());
+                        let (cols, w) = grid_columns(width, 280.0, cx);
                         let cols = cols.max(1);
                         let show_ch = tab_kind == "featured" || self.searching.is_some();
-                        let row_h = f32::from(w) * (9.0 / 16.0) + f32::from(window.rem_size()) * 7.0 + f32::from(grid_row_gap());
+                        let row_gap = grid_row_gap(cx);
+                        let row_h = f32::from(video_row_height_estimate(w, window.rem_size(), cx));
                         let total_rows = items.len().div_ceil(cols);
                         let (start_row, end_row, top_sp, bot_sp, marker) =
                             Self::grid_window(&self.scroll, &self.grid_top_y, total_rows, row_h);
@@ -644,7 +647,7 @@ impl Render for ChannelPage {
                                 .iter()
                                 .map(|i| grid_item(i, w, show_ch, cx))
                                 .collect();
-                            col = col.child(grid(row_els, width).flex_nowrap().pb(grid_row_gap()));
+                            col = col.child(grid(row_els, width, cx).flex_nowrap().pb(row_gap));
                         }
                         if bot_sp > 0.0 {
                             col = col.child(div().flex_none().h(px(bot_sp)));

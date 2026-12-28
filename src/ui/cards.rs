@@ -140,6 +140,19 @@ fn members_only_label(v: &VideoItem, p: Pal) -> Option<Div> {
     })
 }
 
+fn ai_pill_colors(status: crate::ai_detect::AiStatus) -> (Hsla, Hsla, Hsla) {
+    let mut bg: Hsla = rgb(0x0F1116).into();
+    bg.a = 0.90;
+    let (hex, border_alpha) = match status {
+        crate::ai_detect::AiStatus::Suspected => (0xffa000, 0.60),
+        crate::ai_detect::AiStatus::Ai | crate::ai_detect::AiStatus::UsesAi => (0x3ea6ff, 0.55),
+    };
+    let dot: Hsla = rgb(hex).into();
+    let mut border = dot;
+    border.a = border_alpha;
+    (bg, dot, border)
+}
+
 /// Compact pill in the top-left corner of a thumbnail when a video is AI, uses AI, or is suspected AI.
 fn ai_thumb_badge(v: &VideoItem, s: &store::Settings, cx: &App) -> Option<AnyElement> {
     let _ = cx;
@@ -147,8 +160,7 @@ fn ai_thumb_badge(v: &VideoItem, s: &store::Settings, cx: &App) -> Option<AnyEle
         return None;
     }
     let det = crate::ai_detect::detect_video(v)?;
-    let mut bg: Hsla = rgb(det.status.color_hex()).into();
-    bg.a = 0.9;
+    let (bg, dot, border) = ai_pill_colors(det.status);
     let tip_title = t(det.status.full_label()).to_string();
     let tip_signal = t(&det.signal).to_string();
     let tip = format!("{tip_title} · {tip_signal}");
@@ -156,20 +168,22 @@ fn ai_thumb_badge(v: &VideoItem, s: &store::Settings, cx: &App) -> Option<AnyEle
         div()
             .id(SharedString::from(format!("ai-tb-{}", v.id)))
             .absolute()
-            .top_1()
-            .left_1()
+            .top_1p5()
+            .left_1p5()
             .flex()
             .items_center()
-            .gap_1()
-            .px_1p5()
+            .gap_1p5()
+            .px_2()
             .py_0p5()
-            .rounded_sm()
+            .rounded_full()
             .bg(bg)
-            .text_xs()
+            .border_1()
+            .border_color(border)
+            .text_size(rems(0.6875))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(white())
+            .text_color(rgb(0xF3F4F6))
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .child(icon("sparkles").size_3().text_color(white()))
+            .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
             .child(t(det.status.short_label()).to_string())
             .into_any_element(),
     )
@@ -181,18 +195,31 @@ fn ai_inline_label(v: &VideoItem, s: &store::Settings, p: Pal) -> Option<Div> {
         return None;
     }
     let det = crate::ai_detect::detect_video(v)?;
-    let color: Hsla = rgb(det.status.color_hex()).into();
+    let (bg, dot, border) = ai_pill_colors(det.status);
     Some(
         div()
             .flex()
             .items_center()
-            .gap_1()
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(color)
-            .child(icon("sparkles").size_3p5().text_color(color))
-            .child(t(det.status.full_label()).to_string())
-            .child(div().font_weight(FontWeight::NORMAL).text_color(p.text2).child(format!("· {}", t(&det.signal)))),
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1p5()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_full()
+                    .bg(bg)
+                    .border_1()
+                    .border_color(border)
+                    .text_size(rems(0.6875))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(0xF3F4F6))
+                    .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
+                    .child(t(det.status.full_label()).to_string()),
+            )
+            .child(div().text_xs().text_color(p.text_secondary).truncate().child(t(&det.signal).to_string())),
     )
 }
 
@@ -974,8 +1001,8 @@ fn hide_button(id: SharedString, v: &VideoItem, cx: &App) -> Stateful<Div> {
     div()
         .id(id)
         .absolute()
-        .top(px(8.))
-        .right(px(8.))
+        .top(px(14.))
+        .right(px(14.))
         .flex()
         .items_center()
         .justify_center()
@@ -983,7 +1010,7 @@ fn hide_button(id: SharedString, v: &VideoItem, cx: &App) -> Stateful<Div> {
         .rounded_full()
         .cursor_pointer()
         .bg(hsla(0., 0., 0., 0.55))
-        .hover(move |s| s.bg(p.hover))
+        .hover(move |s| s.bg(p.surface_3))
         .invisible()
         .group_hover("card", |s| s.visible())
         .child(icon("x").size_3p5().text_color(white()))
@@ -1058,21 +1085,40 @@ fn selected_text_item(window: &mut Window, cx: &mut App) -> Vec<MenuItem> {
     items
 }
 
-/// The lighter rounded background that appears behind a card under the pointer. It
-/// reaches past the card's edges so the thumbnail isn't flush with it, as on YouTube.
-fn hover_backdrop(cx: &App) -> impl IntoElement {
-    let p = pal(cx);
-    div()
-        .id("card-hover")
-        .absolute()
-        .top(px(-8.))
-        .bottom(px(-8.))
-        .left(px(-8.))
-        .right(px(-8.))
-        .rounded_xl()
-        .bg(p.surface)
-        .invisible()
-        .group_hover("card", |s| s.visible())
+/// Horizontal/vertical chrome added by the Hover Card container (`p_2()` + `border_1()`).
+pub const CARD_CHROME_PX: f32 = 18.0;
+
+/// Concentric thumbnail radius inside a padded card, adapted to the active `UiStyle`.
+fn card_thumb_radius(p: Pal) -> Pixels {
+    px(match p.style {
+        store::UiStyle::Obsidian => 9.0,
+        store::UiStyle::Cinema => 10.0,
+        store::UiStyle::Bento => 12.0,
+        store::UiStyle::Tiling => 2.0,
+        store::UiStyle::Editorial => 8.0,
+    })
+}
+
+/// Applies the 5-preset Hover Card surface & border tokens without causing layout shift on hover.
+fn apply_card_surface(d: Stateful<Div>, p: Pal) -> Stateful<Div> {
+    let transparent = hsla(0., 0., 0., 0.);
+    let d = d.p_2().rounded(p.metrics.radius_card).border_1();
+    match p.style {
+        store::UiStyle::Obsidian | store::UiStyle::Editorial => d
+            .border_color(transparent)
+            .hover(move |s| s.bg(p.surface_2).border_color(p.border_subtle)),
+        store::UiStyle::Cinema => d
+            .border_color(transparent)
+            .hover(move |s| s.bg(p.surface_2).border_color(p.accent_border)),
+        store::UiStyle::Bento => d
+            .bg(p.surface_2)
+            .border_color(p.border_subtle)
+            .hover(move |s| s.bg(p.surface_3).border_color(p.border_strong)),
+        store::UiStyle::Tiling => d
+            .bg(p.surface_1)
+            .border_color(p.border_subtle)
+            .hover(move |s| s.bg(p.surface_2).border_color(p.border_strong)),
+    }
 }
 
 /// A card's three-dots button, shown while the pointer is over the card. `menu`
@@ -1090,8 +1136,8 @@ fn menu_button(id: SharedString, menu: impl Fn() -> Vec<MenuItem> + 'static, cx:
         .cursor_pointer()
         .invisible()
         .group_hover("card", |s| s.visible())
-        .hover(move |s| s.bg(p.hover))
-        .child(icon("ellipsis-vertical").size_4().text_color(p.text))
+        .hover(move |s| s.bg(p.surface_3))
+        .child(icon("ellipsis-vertical").size_4().text_color(p.text_primary))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |ev, window, cx| {
             cx.stop_propagation();
@@ -1162,93 +1208,97 @@ pub fn video_card(v: &VideoItem, width: Pixels, show_channel: bool, cx: &mut App
     let s = store::settings_snapshot();
     let p = pal(cx);
     let (title, thumb) = branded_with(v, &s, cx);
-    let h = width * (9. / 16.);
+    let thumb_w = (width - px(CARD_CHROME_PX)).max(px(64.));
+    let h = thumb_w * (9. / 16.);
     let route = watch_route(v);
     let channel_route = v.channel_id.clone().map(Route::Channel);
     let meta = meta_line_with(v, &s);
     let show_avatar = show_channel && !s.hide_channel_avatars;
-    div()
-        .id(SharedString::from(format!("vc-{}", v.id)))
-        .on_hover(prefetch_hover(&v.id))
-        .relative()
-        .flex()
-        .flex_col()
-        .w(width)
-        .gap_3()
-        .cursor_pointer()
-        .group("card")
-        .on_aux_click(middle_click_tab(route.clone()))
-        .on_mouse_down(MouseButton::Right, right_click_menu(v, MenuExtra::default()))
-        .on_click(move |_, window, cx| {
-            if has_text_selection(window, cx) {
-                return;
-            }
-            navigate(route.clone(), window, cx)
-        })
-        .child(hover_backdrop(cx))
-        .child(thumbnail_with(v, thumb, width, h, px(12.), &s, cx))
-        .when(s.hide_button_on_cards, |d| d.child(hide_button(SharedString::from(format!("vh-{}", v.id)), v, cx)))
-        .child(
-            div()
-                .flex()
-                .gap_3()
-                .w_full()
-                .when(show_avatar, |d| {
-                    let cr = channel_route.clone();
-                    d.child(
-                        div()
-                            .id(SharedString::from(format!("va-{}", v.id)))
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                if let Some(r) = cr.clone() {
-                                    navigate(r, window, cx);
-                                }
-                            })
-                            .child(avatar_stack(v.channel_avatar.as_deref(), &v.channel_avatars, px(36.), &v.channel_name, cx)),
-                    )
-                })
-                .child(
+    apply_card_surface(
+        div()
+            .id(SharedString::from(format!("vc-{}", v.id)))
+            .on_hover(prefetch_hover(&v.id))
+            .relative()
+            .flex()
+            .flex_col()
+            .w(width)
+            .gap_2p5()
+            .cursor_pointer()
+            .group("card"),
+        p,
+    )
+    .on_aux_click(middle_click_tab(route.clone()))
+    .on_mouse_down(MouseButton::Right, right_click_menu(v, MenuExtra::default()))
+    .on_click(move |_, window, cx| {
+        if has_text_selection(window, cx) {
+            return;
+        }
+        navigate(route.clone(), window, cx)
+    })
+    .child(thumbnail_with(v, thumb, thumb_w, h, card_thumb_radius(p), &s, cx))
+    .when(s.hide_button_on_cards, |d| d.child(hide_button(SharedString::from(format!("vh-{}", v.id)), v, cx)))
+    .child(
+        div()
+            .flex()
+            .gap_2p5()
+            .w_full()
+            .when(show_avatar, |d| {
+                let cr = channel_route.clone();
+                d.child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .child(
-                            video_title(SharedString::from(format!("vct-{}", v.id)), title)
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text),
-                        )
-                        .when(show_channel && !v.channel_name.is_empty(), |d| {
-                            let cr = channel_route.clone();
-                            d.child(
-                                div()
-                                    .id(SharedString::from(format!("vn-{}", v.id)))
-                                    .self_start()
-                                    .max_w_full()
-                                    .text_sm()
-                                    .text_color(p.text2)
-                                    .hover(move |s| s.text_color(p.text))
-                                    .truncate()
-                                    .on_click(move |_, window, cx| {
-                                        cx.stop_propagation();
-                                        if has_text_selection(window, cx) {
-                                            return;
-                                        }
-                                        if let Some(r) = cr.clone() {
-                                            navigate(r, window, cx);
-                                        }
-                                    })
-                                    .child(gpui_kit::base::SelectableText::new(SharedString::from(format!("vcn-{}", v.id)), v.channel_name.clone())),
-                            )
+                        .id(SharedString::from(format!("va-{}", v.id)))
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            if let Some(r) = cr.clone() {
+                                navigate(r, window, cx);
+                            }
                         })
-                        .child(div().text_sm().text_color(p.text2).truncate().child(meta))
-                        .children(members_only_label(v, p)),
+                        .child(avatar_stack(v.channel_avatar.as_deref(), &v.channel_avatars, px(36.), &v.channel_name, cx)),
                 )
-                .child(more_button(SharedString::from(format!("vm-{}", v.id)), v, cx)),
-        )
-        .into_any_element()
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        video_title(SharedString::from(format!("vct-{}", v.id)), title)
+                            .text_size(rems(0.9375))
+                            .line_height(rems(1.3))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text_primary),
+                    )
+                    .when(show_channel && !v.channel_name.is_empty(), |d| {
+                        let cr = channel_route.clone();
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("vn-{}", v.id)))
+                                .self_start()
+                                .max_w_full()
+                                .text_size(rems(0.8125))
+                                .text_color(p.text_secondary)
+                                .hover(move |s| s.text_color(p.text_primary))
+                                .truncate()
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    if has_text_selection(window, cx) {
+                                        return;
+                                    }
+                                    if let Some(r) = cr.clone() {
+                                        navigate(r, window, cx);
+                                    }
+                                })
+                                .child(gpui_kit::base::SelectableText::new(SharedString::from(format!("vcn-{}", v.id)), v.channel_name.clone())),
+                        )
+                    })
+                    .child(div().text_size(rems(0.8125)).text_color(p.text_secondary).truncate().child(meta))
+                    .children(members_only_label(v, p)),
+            )
+            .child(more_button(SharedString::from(format!("vm-{}", v.id)), v, cx)),
+    )
+    .into_any_element()
 }
 
 #[derive(Default)]
@@ -1355,64 +1405,67 @@ pub fn shorts_card_with_prepare(
     } else {
         Route::Shorts(Some(v.id.clone()))
     };
-    let h = width * (16. / 9.);
+    let thumb_w = (width - px(CARD_CHROME_PX)).max(px(64.));
+    let h = thumb_w * (16. / 9.);
     let aux_route = route.clone();
     let aux_prep = prepare_shorts.clone();
     let click_prep = prepare_shorts;
-    div()
-        .id(SharedString::from(format!("sc-{}", v.id)))
-        .relative()
-        .flex()
-        .flex_col()
-        .w(width)
-        .gap_2()
-        .cursor_pointer()
-        .group("card")
-        .on_aux_click(move |event, window, cx| {
-            if let ClickEvent::Mouse(click) = event
-                && click.down.button == MouseButton::Middle
-                && click.up.button == MouseButton::Middle
-            {
-                cx.stop_propagation();
-                if !shorts_in_player
-                    && let Some(prep) = &aux_prep
-                {
-                    prep();
-                }
-                open_in_new_tab(aux_route.clone(), false, window, cx);
-            }
-        })
-        .on_mouse_down(MouseButton::Right, right_click_menu(v, MenuExtra::default()))
-        .on_click(move |_, window, cx| {
-            if has_text_selection(window, cx) {
-                return;
-            }
+    apply_card_surface(
+        div()
+            .id(SharedString::from(format!("sc-{}", v.id)))
+            .relative()
+            .flex()
+            .flex_col()
+            .w(width)
+            .gap_2()
+            .cursor_pointer()
+            .group("card"),
+        p,
+    )
+    .on_aux_click(move |event, window, cx| {
+        if let ClickEvent::Mouse(click) = event
+            && click.down.button == MouseButton::Middle
+            && click.up.button == MouseButton::Middle
+        {
+            cx.stop_propagation();
             if !shorts_in_player
-                && let Some(prep) = &click_prep
+                && let Some(prep) = &aux_prep
             {
                 prep();
             }
-            navigate(route.clone(), window, cx)
-        })
-        .child(hover_backdrop(cx))
-        .child(thumbnail_with(v, thumb, width, h, px(12.), &s, cx))
-        .when(s.hide_button_on_cards, |d| d.child(hide_button(SharedString::from(format!("sh-{}", v.id)), v, cx)))
-        .child(
-            div()
-                .flex()
-                .gap_1()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .child(video_title(SharedString::from(format!("sct-{}", v.id)), title).text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text))
-                        .when(!meta.is_empty(), |d| d.child(div().text_xs().text_color(p.text2).truncate().child(meta))),
-                )
-                .child(more_button(SharedString::from(format!("sm-{}", v.id)), v, cx)),
-        )
-        .into_any_element()
+            open_in_new_tab(aux_route.clone(), false, window, cx);
+        }
+    })
+    .on_mouse_down(MouseButton::Right, right_click_menu(v, MenuExtra::default()))
+    .on_click(move |_, window, cx| {
+        if has_text_selection(window, cx) {
+            return;
+        }
+        if !shorts_in_player
+            && let Some(prep) = &click_prep
+        {
+            prep();
+        }
+        navigate(route.clone(), window, cx)
+    })
+    .child(thumbnail_with(v, thumb, thumb_w, h, card_thumb_radius(p), &s, cx))
+    .when(s.hide_button_on_cards, |d| d.child(hide_button(SharedString::from(format!("sh-{}", v.id)), v, cx)))
+    .child(
+        div()
+            .flex()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(video_title(SharedString::from(format!("sct-{}", v.id)), title).text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text_primary))
+                    .when(!meta.is_empty(), |d| d.child(div().text_xs().text_color(p.text_secondary).truncate().child(meta))),
+            )
+            .child(more_button(SharedString::from(format!("sm-{}", v.id)), v, cx)),
+    )
+    .into_any_element()
 }
 
 // ───────────────────────── list row (search results) ─────────────────────────
@@ -1424,80 +1477,82 @@ pub fn video_row(v: &VideoItem, thumb_w: Pixels, cx: &mut App) -> AnyElement {
     let route = watch_route(v);
     let channel_route = v.channel_id.clone().map(Route::Channel);
     let meta = meta_line_with(v, &s);
-    div()
-        .id(SharedString::from(format!("vr-{}", v.id)))
-        .on_hover(prefetch_hover(&v.id))
-        .relative()
-        .flex()
-        .gap_4()
-        .w_full()
-        .cursor_pointer()
-        .group("card")
-        .on_aux_click(middle_click_tab(route.clone()))
-        .on_mouse_down(MouseButton::Right, right_click_menu(v, MenuExtra::default()))
-        .on_click(move |_, window, cx| {
-            if has_text_selection(window, cx) {
-                return;
-            }
-            navigate(route.clone(), window, cx)
-        })
-        .child(hover_backdrop(cx))
-        .child(thumbnail_with(v, thumb, thumb_w, thumb_w * (9. / 16.), px(12.), &s, cx))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .gap_1()
-                .child(
+    apply_card_surface(
+        div()
+            .id(SharedString::from(format!("vr-{}", v.id)))
+            .on_hover(prefetch_hover(&v.id))
+            .relative()
+            .flex()
+            .gap_4()
+            .w_full()
+            .cursor_pointer()
+            .group("card"),
+        p,
+    )
+    .on_aux_click(middle_click_tab(route.clone()))
+    .on_mouse_down(MouseButton::Right, right_click_menu(v, MenuExtra::default()))
+    .on_click(move |_, window, cx| {
+        if has_text_selection(window, cx) {
+            return;
+        }
+        navigate(route.clone(), window, cx)
+    })
+    .child(thumbnail_with(v, thumb, thumb_w, thumb_w * (9. / 16.), card_thumb_radius(p), &s, cx))
+    .child(
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(video_title(SharedString::from(format!("vrt-{}", v.id)), title).flex_1().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(p.text_primary))
+                    .child(more_button(SharedString::from(format!("vrm-{}", v.id)), v, cx)),
+            )
+            .child(div().text_xs().text_color(p.text_secondary).child(meta))
+            .children(members_only_label(v, p))
+            .children(ai_inline_label(v, &s, p))
+            .when(!v.channel_name.is_empty(), |d| {
+                let cr = channel_route.clone();
+                d.child(
                     div()
+                        .id(SharedString::from(format!("vrc-{}", v.id)))
+                        .self_start()
+                        .max_w_full()
                         .flex()
+                        .items_center()
                         .gap_2()
-                        .child(video_title(SharedString::from(format!("vrt-{}", v.id)), title).flex_1().text_lg().text_color(p.text))
-                        .child(more_button(SharedString::from(format!("vrm-{}", v.id)), v, cx)),
+                        .py_2()
+                        .text_xs()
+                        .text_color(p.text_secondary)
+                        .hover(move |s| s.text_color(p.text_primary))
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            if has_text_selection(window, cx) {
+                                return;
+                            }
+                            if let Some(r) = cr.clone() {
+                                navigate(r, window, cx);
+                            }
+                        })
+                        .child(avatar_stack(v.channel_avatar.as_deref(), &v.channel_avatars, px(24.), &v.channel_name, cx))
+                        .child(div().min_w_0().truncate().child(gpui_kit::base::SelectableText::new(SharedString::from(format!("vrcn-{}", v.id)), v.channel_name.clone()))),
                 )
-                .child(div().text_xs().text_color(p.text2).child(meta))
-                .children(members_only_label(v, p))
-                .children(ai_inline_label(v, &s, p))
-                .when(!v.channel_name.is_empty(), |d| {
-                    let cr = channel_route.clone();
-                    d.child(
-                        div()
-                            .id(SharedString::from(format!("vrc-{}", v.id)))
-                            .self_start()
-                            .max_w_full()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .py_2()
-                            .text_xs()
-                            .text_color(p.text2)
-                            .hover(move |s| s.text_color(p.text))
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                if has_text_selection(window, cx) {
-                                    return;
-                                }
-                                if let Some(r) = cr.clone() {
-                                    navigate(r, window, cx);
-                                }
-                            })
-                            .child(avatar_stack(v.channel_avatar.as_deref(), &v.channel_avatars, px(24.), &v.channel_name, cx))
-                            .child(div().min_w_0().truncate().child(gpui_kit::base::SelectableText::new(SharedString::from(format!("vrcn-{}", v.id)), v.channel_name.clone()))),
-                    )
-                })
-                .when_some(v.description_snippet.clone(), |d, s| {
-                    d.child(
-                        div()
-                            .text_xs()
-                            .text_color(p.text2)
-                            .text_ellipsis().line_clamp(2)
-                            .child(gpui_kit::base::SelectableText::new(SharedString::from(format!("vrd-{}", v.id)), s)),
-                    )
-                }),
-        )
-        .into_any_element()
+            })
+            .when_some(v.description_snippet.clone(), |d, s| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(p.text_secondary)
+                        .text_ellipsis().line_clamp(2)
+                        .child(gpui_kit::base::SelectableText::new(SharedString::from(format!("vrd-{}", v.id)), s)),
+                )
+            }),
+    )
+    .into_any_element()
 }
 
 /// Compact playlist or queue row with its own menu actions.
@@ -1661,48 +1716,50 @@ pub fn channel_row(c: &ChannelItem, thumb_w: Pixels, cx: &mut App) -> AnyElement
     let subscribed = store::is_subscribed(&c.id);
     let c2 = c.clone();
     let c3 = c.clone();
-    div()
-        .id(SharedString::from(format!("ch-{}", c.id)))
-        .flex()
-        .items_center()
-        .gap_4()
-        .w_full()
-        .py_2()
-        .cursor_pointer()
-        .group("card")
-        .on_mouse_down(MouseButton::Right, channel_right_click(c))
-        .on_click(move |_, window, cx| {
-            if has_text_selection(window, cx) {
-                return;
-            }
-            navigate(Route::Channel(id.clone()), window, cx)
-        })
-        .child(div().w(thumb_w).flex_none().flex().justify_center().child(avatar(c.avatar.as_deref(), px(136.).min(thumb_w), &c.name, cx)))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .gap_1()
-                .child(div().text_lg().text_color(p.text).child(gpui_kit::base::SelectableText::new(SharedString::from(format!("chr-n-{}", c.id)), c.name.clone())))
-                .child(
-                    div().text_xs().text_color(p.text2).child(gpui_kit::base::SelectableText::new(
-                        SharedString::from(format!("chr-m-{}", c.id)),
-                        [c.handle.clone(), c.subscribers_text.clone().filter(|_| !store::settings_snapshot().hide_subscriber_counts), c.video_count_text.clone()]
-                            .into_iter()
-                            .flatten()
-                            .collect::<Vec<_>>()
-                            .join(" • "),
-                    )),
-                )
-                .when_some(c.description.clone(), |d, s| {
-                    d.child(div().text_xs().text_color(p.text2).text_ellipsis().line_clamp(2).child(gpui_kit::base::SelectableText::new(SharedString::from(format!("chr-d-{}", c.id)), s)))
-                }),
-        )
-        .child(subscribe_button(SharedString::from(format!("chs-{}", c.id)), &c2, subscribed, cx))
-        .child(menu_button(SharedString::from(format!("chm-{}", c.id)), move || channel_menu_items(&c3), cx))
-        .into_any_element()
+    apply_card_surface(
+        div()
+            .id(SharedString::from(format!("ch-{}", c.id)))
+            .flex()
+            .items_center()
+            .gap_4()
+            .w_full()
+            .cursor_pointer()
+            .group("card"),
+        p,
+    )
+    .on_mouse_down(MouseButton::Right, channel_right_click(c))
+    .on_click(move |_, window, cx| {
+        if has_text_selection(window, cx) {
+            return;
+        }
+        navigate(Route::Channel(id.clone()), window, cx)
+    })
+    .child(div().w(thumb_w).flex_none().flex().justify_center().child(avatar(c.avatar.as_deref(), px(136.).min(thumb_w), &c.name, cx)))
+    .child(
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(p.text_primary).child(gpui_kit::base::SelectableText::new(SharedString::from(format!("chr-n-{}", c.id)), c.name.clone())))
+            .child(
+                div().text_xs().text_color(p.text_secondary).child(gpui_kit::base::SelectableText::new(
+                    SharedString::from(format!("chr-m-{}", c.id)),
+                    [c.handle.clone(), c.subscribers_text.clone().filter(|_| !store::settings_snapshot().hide_subscriber_counts), c.video_count_text.clone()]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" • "),
+                )),
+            )
+            .when_some(c.description.clone(), |d, s| {
+                d.child(div().text_xs().text_color(p.text_secondary).text_ellipsis().line_clamp(2).child(gpui_kit::base::SelectableText::new(SharedString::from(format!("chr-d-{}", c.id)), s)))
+            }),
+    )
+    .child(subscribe_button(SharedString::from(format!("chs-{}", c.id)), &c2, subscribed, cx))
+    .child(menu_button(SharedString::from(format!("chm-{}", c.id)), move || channel_menu_items(&c3), cx))
+    .into_any_element()
 }
 
 /// Mirrors a subscribe/unsubscribe to the signed-in YouTube account.
@@ -1821,74 +1878,82 @@ pub fn channel_card(c: &ChannelItem, width: Pixels, cx: &mut App) -> AnyElement 
     let id = c.id.clone();
     let subscribed = store::is_subscribed(&c.id);
     let c2 = c.clone();
-    div()
-        .id(SharedString::from(format!("cc-{}", c.id)))
-        .relative()
-        .group("card")
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap_2()
-        .w(width)
-        .py_4()
-        .cursor_pointer()
-        .on_mouse_down(MouseButton::Right, channel_right_click(c))
-        .on_click(move |_, window, cx| {
-            if has_text_selection(window, cx) {
-                return;
-            }
-            navigate(Route::Channel(id.clone()), window, cx)
-        })
-        .child(avatar(c.avatar.as_deref(), px(104.), &c.name, cx))
-        .child(div().text_base().text_color(p.text).text_center().text_ellipsis().line_clamp(1).child(gpui_kit::base::SelectableText::new(SharedString::from(format!("ccn-{}", c.id)), c.name.clone())))
-        .when_some(c.subscribers_text.clone().filter(|_| !store::settings_snapshot().hide_subscriber_counts), |d, s| d.child(div().text_xs().text_color(p.text2).child(s)))
-        .child(subscribe_button(SharedString::from(format!("ccs-{}", c.id)), c, subscribed, cx))
-        // the menu button sits in the corner while the pointer is over the card
-        .child(
-            div()
-                .absolute()
-                .top_1()
-                .right_1()
-                .child(menu_button(SharedString::from(format!("ccm-{}", c.id)), move || channel_menu_items(&c2), cx)),
-        )
-        .into_any_element()
+    apply_card_surface(
+        div()
+            .id(SharedString::from(format!("cc-{}", c.id)))
+            .relative()
+            .group("card")
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .w(width)
+            .py_4()
+            .cursor_pointer(),
+        p,
+    )
+    .on_mouse_down(MouseButton::Right, channel_right_click(c))
+    .on_click(move |_, window, cx| {
+        if has_text_selection(window, cx) {
+            return;
+        }
+        navigate(Route::Channel(id.clone()), window, cx)
+    })
+    .child(avatar(c.avatar.as_deref(), px(104.), &c.name, cx))
+    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(p.text_primary).text_center().text_ellipsis().line_clamp(1).child(gpui_kit::base::SelectableText::new(SharedString::from(format!("ccn-{}", c.id)), c.name.clone())))
+    .when_some(c.subscribers_text.clone().filter(|_| !store::settings_snapshot().hide_subscriber_counts), |d, s| d.child(div().text_xs().text_color(p.text_secondary).child(s)))
+    .child(subscribe_button(SharedString::from(format!("ccs-{}", c.id)), c, subscribed, cx))
+    // the menu button sits in the corner while the pointer is over the card
+    .child(
+        div()
+            .absolute()
+            .top_2()
+            .right_2()
+            .child(menu_button(SharedString::from(format!("ccm-{}", c.id)), move || channel_menu_items(&c2), cx)),
+    )
+    .into_any_element()
 }
 
 pub fn playlist_card(pl: &PlaylistItem, width: Pixels, cx: &mut App) -> AnyElement {
     let p = pal(cx);
     let id = pl.id.clone();
-    let h = width * (9. / 16.);
-    div()
-        .id(SharedString::from(format!("pc-{}", pl.id)))
-        .flex()
-        .flex_col()
-        .w(width)
-        .gap_3()
-        .cursor_pointer()
-        .on_click(move |_, window, cx| {
-            if has_text_selection(window, cx) {
-                return;
-            }
-            navigate(Route::Playlist(id.clone()), window, cx)
-        })
-        .child(playlist_thumb(pl.thumbnail.clone(), pl.video_count_text.clone(), width, h, cx))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_base()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text)
-                        .text_ellipsis().line_clamp(2)
-                        .child(gpui_kit::base::SelectableText::new(SharedString::from(format!("pct-{}", pl.id)), pl.title.clone())),
-                )
-                .when_some(pl.channel_name.clone(), |d, c| d.child(div().text_sm().text_color(p.text2).truncate().child(c)))
-                .child(div().text_sm().text_color(p.text2).child(t("View full playlist"))),
-        )
-        .into_any_element()
+    let thumb_w = (width - px(CARD_CHROME_PX)).max(px(64.));
+    let h = thumb_w * (9. / 16.);
+    apply_card_surface(
+        div()
+            .id(SharedString::from(format!("pc-{}", pl.id)))
+            .flex()
+            .flex_col()
+            .w(width)
+            .gap_2p5()
+            .cursor_pointer(),
+        p,
+    )
+    .on_click(move |_, window, cx| {
+        if has_text_selection(window, cx) {
+            return;
+        }
+        navigate(Route::Playlist(id.clone()), window, cx)
+    })
+    .child(playlist_thumb(pl.thumbnail.clone(), pl.video_count_text.clone(), thumb_w, h, cx))
+    .child(
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(rems(0.9375))
+                    .line_height(rems(1.3))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text_primary)
+                    .text_ellipsis().line_clamp(2)
+                    .child(gpui_kit::base::SelectableText::new(SharedString::from(format!("pct-{}", pl.id)), pl.title.clone())),
+            )
+            .when_some(pl.channel_name.clone(), |d, c| d.child(div().text_size(rems(0.8125)).text_color(p.text_secondary).truncate().child(c)))
+            .child(div().text_size(rems(0.8125)).text_color(p.text_secondary).child(t("View full playlist"))),
+    )
+    .into_any_element()
 }
 
 pub fn playlist_thumb(thumb: Option<String>, count: Option<String>, w: Pixels, h: Pixels, cx: &App) -> Div {
@@ -1940,31 +2005,34 @@ pub fn playlist_thumb(thumb: Option<String>, count: Option<String>, w: Pixels, h
 pub fn playlist_row(pl: &PlaylistItem, thumb_w: Pixels, cx: &mut App) -> AnyElement {
     let p = pal(cx);
     let id = pl.id.clone();
-    div()
-        .id(SharedString::from(format!("pr-{}", pl.id)))
-        .flex()
-        .gap_4()
-        .w_full()
-        .cursor_pointer()
-        .on_click(move |_, window, cx| {
-            if has_text_selection(window, cx) {
-                return;
-            }
-            navigate(Route::Playlist(id.clone()), window, cx)
-        })
-        .child(playlist_thumb(pl.thumbnail.clone(), pl.video_count_text.clone(), thumb_w, thumb_w * (9. / 16.), cx))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .flex_1()
-                .min_w_0()
-                .child(div().text_lg().text_color(p.text).text_ellipsis().line_clamp(2).child(gpui_kit::base::SelectableText::new(SharedString::from(format!("prt-{}", pl.id)), pl.title.clone())))
-                .when_some(pl.channel_name.clone(), |d, c| d.child(div().text_xs().text_color(p.text2).child(c)))
-                .child(div().text_xs().text_color(p.text2).font_weight(FontWeight::MEDIUM).child(t("View full playlist"))),
-        )
-        .into_any_element()
+    apply_card_surface(
+        div()
+            .id(SharedString::from(format!("pr-{}", pl.id)))
+            .flex()
+            .gap_4()
+            .w_full()
+            .cursor_pointer(),
+        p,
+    )
+    .on_click(move |_, window, cx| {
+        if has_text_selection(window, cx) {
+            return;
+        }
+        navigate(Route::Playlist(id.clone()), window, cx)
+    })
+    .child(playlist_thumb(pl.thumbnail.clone(), pl.video_count_text.clone(), thumb_w, thumb_w * (9. / 16.), cx))
+    .child(
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .flex_1()
+            .min_w_0()
+            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(p.text_primary).text_ellipsis().line_clamp(2).child(gpui_kit::base::SelectableText::new(SharedString::from(format!("prt-{}", pl.id)), pl.title.clone())))
+            .when_some(pl.channel_name.clone(), |d, c| d.child(div().text_xs().text_color(p.text_secondary).child(c)))
+            .child(div().text_xs().text_color(p.text_secondary).font_weight(FontWeight::MEDIUM).child(t("View full playlist"))),
+    )
+    .into_any_element()
 }
 
 /// Renders any item in a grid.
@@ -1976,24 +2044,73 @@ pub fn grid_item(item: &Item, width: Pixels, show_channel: bool, cx: &mut App) -
     }
 }
 
-/// Grid layout: computes columns from available width.
-pub fn grid(items: Vec<AnyElement>, _avail: Pixels) -> Div {
-    div().flex().flex_wrap().gap_x_4().gap_y(grid_row_gap()).w_full().children(items)
+/// Horizontal gap between cards in the active `UiStyle`.
+pub fn grid_gap(cx: &App) -> Pixels {
+    pal(cx).metrics.grid_gap
 }
 
-pub fn grid_row_gap() -> Pixels {
-    px(match store::settings_snapshot().density.as_str() {
-        "compact" => 20.,
-        "comfortable" => 48.,
-        _ => 36.,
-    })
+/// Grid layout: uses the active `UiStyle`'s horizontal and vertical gaps.
+pub fn grid(items: Vec<AnyElement>, _avail: Pixels, cx: &App) -> Div {
+    div().flex().flex_wrap().gap_x(grid_gap(cx)).gap_y(grid_row_gap(cx)).w_full().children(items)
 }
 
-pub fn grid_columns(avail: Pixels, min_card: f32, gap: Pixels) -> (usize, Pixels) {
+pub fn grid_row_gap(cx: &App) -> Pixels {
+    let p = pal(cx);
+    let base = f32::from(p.metrics.grid_gap);
+    let mult = match store::settings_snapshot().density.as_str() {
+        "compact" => 0.75,
+        "comfortable" => 1.5,
+        _ => 1.0,
+    };
+    let extra = if p.metrics.card_always_surface { 0.0 } else { 4.0 };
+    px(((base + extra) * mult).round())
+}
+
+fn grid_columns_for(avail: f32, min_card: f32, cfg: usize, gap: f32, offset: i32) -> (usize, f32) {
+    let base = if cfg > 0 {
+        cfg as i32
+    } else {
+        (((avail + gap) / (min_card + gap)).floor() as i32).clamp(1, 6)
+    };
+    let cols = (base + offset).clamp(1, 7) as usize;
+    let card = (avail - gap * (cols as f32 - 1.0)) / cols as f32;
+    (cols, (card.floor() - 1.0).max(1.0))
+}
+
+pub fn grid_columns(avail: Pixels, min_card: f32, cx: &App) -> (usize, Pixels) {
     let cfg = store::settings_snapshot().grid_columns as usize;
-    let gap: f32 = gap.into();
-    let w: f32 = avail.into();
-    let cols = if cfg > 0 { cfg } else { (((w + gap) / (min_card + gap)).floor() as usize).clamp(1, 6) };
-    let card = (w - gap * (cols as f32 - 1.0)) / cols as f32;
-    (cols, px(card.floor() - 1.0))
+    let metrics = pal(cx).metrics;
+    let (cols, card) = grid_columns_for(avail.into(), min_card, cfg, metrics.grid_gap.into(), metrics.grid_col_offset);
+    (cols, px(card))
+}
+
+/// Estimated height of one virtualized row of video cards (including bottom row gap).
+pub fn video_row_height_estimate(card_width: Pixels, rem: Pixels, cx: &App) -> Pixels {
+    let thumb_w = (f32::from(card_width) - CARD_CHROME_PX).max(64.0);
+    px(thumb_w * (9.0 / 16.0) + CARD_CHROME_PX) + rem * 7.0 + grid_row_gap(cx)
+}
+
+/// Estimated height of one virtualized row of Shorts cards (including bottom row gap).
+pub fn shorts_row_height_estimate(card_width: Pixels, rem: Pixels, cx: &App) -> Pixels {
+    let thumb_w = (f32::from(card_width) - CARD_CHROME_PX).max(64.0);
+    px(thumb_w * (16.0 / 9.0) + CARD_CHROME_PX) + rem * 4.5 + grid_row_gap(cx)
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::grid_columns_for;
+
+    #[test]
+    fn style_column_offsets_apply_with_minimum_one_column() {
+        let (obs_cols, _) = grid_columns_for(1280.0, 300.0, 0, 14.0, 0);
+        let (cin_cols, cin_w) = grid_columns_for(1280.0, 300.0, 0, 20.0, -1);
+        let (til_cols, til_w) = grid_columns_for(1280.0, 300.0, 0, 8.0, 1);
+        assert_eq!(obs_cols, 4);
+        assert_eq!(cin_cols, 3);
+        assert_eq!(til_cols, 5);
+        assert!(cin_w > til_w);
+
+        let (narrow_cin, _) = grid_columns_for(320.0, 300.0, 0, 20.0, -1);
+        assert_eq!(narrow_cin, 1);
+    }
 }

@@ -397,15 +397,17 @@ impl Render for PlaylistPage {
             .gap_4()
             .w(px(360.))
             .p_6()
-            .rounded_2xl()
-            .bg(linear_gradient(180., linear_color_stop(p.hover, 0.), linear_color_stop(p.bg, 1.)))
+            .rounded(p.metrics.radius_card)
+            .bg(p.surface_2)
+            .border_1()
+            .border_color(p.border_subtle)
             .child(
                 div()
                     .w_full()
                     .h(px(176.))
                     .rounded(radius)
                     .overflow_hidden()
-                    .bg(p.surface)
+                    .bg(p.surface_1)
                     .when_some(thumb, |d, t| d.child(img(SharedString::from(t)).size_full().rounded(radius).object_fit(ObjectFit::Cover))),
             )
             .child(
@@ -419,7 +421,7 @@ impl Render for PlaylistPage {
                 )
                 .text_2xl()
                 .font_weight(FontWeight::BOLD)
-                .text_color(p.text),
+                .text_color(p.text_primary),
             )
             .when_some(owner, |d, (name, cid)| {
                 d.child(
@@ -427,7 +429,7 @@ impl Render for PlaylistPage {
                         .id("pl-owner")
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text)
+                        .text_color(p.text_primary)
                         .cursor_pointer()
                         .child(gpui_kit::base::SelectableText::new("pl-owner-name", if local_id.is_some() { t("You").to_string() } else { name }))
                         .on_click(move |_, window, cx| {
@@ -444,41 +446,45 @@ impl Render for PlaylistPage {
                 let total: u64 = videos.iter().filter_map(|v| v.duration_secs).sum();
                 let count = self.count_text.clone().unwrap_or_else(|| tf!("{0} videos", videos.len()));
                 let dur = if total >= 3600 { tf!("{0} h {1} min", total / 3600, (total % 3600) / 60) } else if total > 0 { tf!("{0} min", total / 60) } else { String::new() };
-                selectable_text("pl-meta", if dur.is_empty() { count } else { format!("{count}, {dur}") }).text_xs().text_color(p.text2)
+                selectable_text("pl-meta", if dur.is_empty() { count } else { format!("{count}, {dur}") }).text_xs().text_color(p.text_secondary)
             })
             .child(
                 div()
                     .flex()
                     .gap_2()
-                    .child(icon_button("pl-dl", "download", cx).bg(p.chip).on_click(cx.listener(|this, _, _, cx| {
+                    .child(icon_button("pl-dl", "download", cx).bg(p.surface_3).border_1().border_color(p.border_subtle).on_click(cx.listener(|this, _, _, cx| {
                         let vids = this.videos.ready().cloned().unwrap_or_default();
                         crate::downloads::start_many(vids, cx);
                     })))
-                    .child(icon_button("pl-share", "share-2", cx).bg(p.chip).on_click(cx.listener(|this, _, _, cx| {
+                    .child(icon_button("pl-share", "share-2", cx).bg(p.surface_3).border_1().border_color(p.border_subtle).on_click(cx.listener(|this, _, _, cx| {
                         if let Source::Remote(id) = &this.source {
                             copy_to_clipboard(format!("https://www.youtube.com/playlist?list={id}"), cx);
                         }
                     })))
                     .when_some(remote_info, |d, info| {
                         d.child(
-                            icon_button("pl-save", if saved { "bookmark-check" } else { "bookmark-plus" }, cx).bg(p.chip).on_click(move |_, _, cx| {
-                                store::save_playlist(&info, !saved);
-                                toast(cx, if saved { "Removed from library" } else { "Saved to library" });
-                                cx.refresh_windows();
-                            }),
+                            icon_button("pl-save", if saved { "bookmark-check" } else { "bookmark-plus" }, cx)
+                                .bg(p.surface_3)
+                                .border_1()
+                                .border_color(p.border_subtle)
+                                .on_click(move |_, _, cx| {
+                                    store::save_playlist(&info, !saved);
+                                    toast(cx, if saved { "Removed from library" } else { "Saved to library" });
+                                    cx.refresh_windows();
+                                }),
                         )
                     })
                     .when(self.is_watch_later(), |d| {
                         d.child(pill("pl-rm-watched", Some("list-x"), "Remove watched", cx).on_click(cx.listener(|this, _, window, cx| this.remove_watched(window, cx))))
                     })
                     .when_some(local_id.filter(|_| !self.protected), |d, id| {
-                        d.child(icon_button("pl-rename", "pencil", cx).bg(p.chip).on_click(cx.listener(move |_, _, window, cx| {
+                        d.child(icon_button("pl-rename", "pencil", cx).bg(p.surface_3).border_1().border_color(p.border_subtle).on_click(cx.listener(move |_, _, window, cx| {
                             prompt_text("Rename playlist", "Name", window, cx, move |name, _, cx| {
                                 store::playlist_rename(id, &name);
                                 cx.refresh_windows();
                             });
                         })))
-                        .child(icon_button("pl-del", "trash-2", cx).bg(p.chip).on_click(move |_, window, cx| {
+                        .child(icon_button("pl-del", "trash-2", cx).bg(p.surface_3).border_1().border_color(p.border_subtle).on_click(move |_, window, cx| {
                             confirm("Delete playlist?", "This cannot be undone.", "Delete", window, cx, move |window, cx| {
                                 store::playlist_delete(id);
                                 navigate(Route::Library, window, cx);
@@ -491,16 +497,53 @@ impl Render for PlaylistPage {
                     .flex()
                     .gap_2()
                     .child(
-                        pill("pl-play", Some("play"), "Play all", cx)
+                        div()
+                            .id("pl-play")
+                            .flex()
                             .flex_1()
+                            .items_center()
                             .justify_center()
-                            .bg(p.chip_active_bg)
-                            .text_color(p.chip_active_fg)
+                            .gap_2()
+                            .h_9()
+                            .px_4()
+                            .rounded(p.metrics.radius_control)
+                            .cursor_pointer()
+                            .bg(p.accent)
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(white())
+                            .hover(|s| s.opacity(0.9))
+                            .active(|s| s.opacity(0.8))
+                            .child(icon("play").size_4().text_color(white()))
+                            .child(t("Play all"))
                             .on_click(cx.listener(|this, _, window, cx| this.play(false, 0, window, cx))),
                     )
-                    .child(pill("pl-shuffle", Some("shuffle"), "Shuffle", cx).flex_1().justify_center().on_click(cx.listener(|this, _, window, cx| this.play(true, 0, window, cx)))),
+                    .child(
+                        div()
+                            .id("pl-shuffle")
+                            .flex()
+                            .flex_1()
+                            .items_center()
+                            .justify_center()
+                            .gap_2()
+                            .h_9()
+                            .px_4()
+                            .rounded(p.metrics.radius_control)
+                            .cursor_pointer()
+                            .bg(p.surface_3)
+                            .border_1()
+                            .border_color(p.border_strong)
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text_primary)
+                            .hover(move |s| s.bg(p.surface_2))
+                            .active(move |s| s.bg(p.pressed()))
+                            .child(icon("shuffle").size_4().text_color(p.text_primary))
+                            .child(t("Shuffle"))
+                            .on_click(cx.listener(|this, _, window, cx| this.play(true, 0, window, cx))),
+                    ),
             )
-            .when_some(self.description.clone().filter(|d| !d.is_empty()), |d, desc| d.child(div().text_xs().text_color(p.text2).child(desc)));
+            .when_some(self.description.clone().filter(|d| !d.is_empty()), |d, desc| d.child(div().text_xs().text_color(p.text_secondary).child(desc)));
 
         let list: AnyElement = match &self.videos {
             Load::Loading => spinner(cx).into_any_element(),
@@ -509,7 +552,7 @@ impl Render for PlaylistPage {
             Load::Ready(_) => {
                 let shown = self.visible(cx);
                 let sort = self.sort;
-                let mut bar = div().flex().items_center().gap_2().pb_3().mb_1().border_b_1().border_color(p.border);
+                let mut bar = div().flex().items_center().gap_2().pb_3().mb_1().border_b_1().border_color(p.border_subtle);
                 if let Some(f) = &self.filter {
                     bar = bar.child(
                         div()
@@ -519,9 +562,11 @@ impl Render for PlaylistPage {
                             .w(px(260.))
                             .px_3()
                             .h_8()
-                            .rounded_full()
-                            .bg(p.chip)
-                            .child(icon("search").size_4().text_color(p.text2))
+                            .rounded(p.metrics.radius_control)
+                            .bg(p.surface_2)
+                            .border_1()
+                            .border_color(p.border_subtle)
+                            .child(icon("search").size_4().text_color(p.text_muted))
                             .child(div().flex_1().child(gpui_kit::component::input::Input::new(f).appearance(false).cleanable(true))),
                     );
                 }

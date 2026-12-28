@@ -813,8 +813,8 @@ impl ShortsPage {
                 .rounded_full()
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
-                .bg(p.chip)
-                .text_color(p.text)
+                .bg(p.surface_3)
+                .text_color(p.text_primary)
                 .cursor_pointer()
                 .hover(move |s| s.bg(p.hover))
                 .child(label)
@@ -827,7 +827,7 @@ impl ShortsPage {
             .px_4()
             .py_3()
             .border_b_1()
-            .border_color(p.border)
+            .border_color(p.border_subtle)
             .child(
                 div()
                     .flex()
@@ -838,8 +838,8 @@ impl ShortsPage {
                             .flex()
                             .items_baseline()
                             .gap_2()
-                            .child(div().text_base().font_weight(FontWeight::BOLD).text_color(p.text).child(t("Comments")))
-                            .when_some(count, |d, c| d.child(div().text_sm().text_color(p.text2).child(c))),
+                            .child(div().text_base().font_weight(FontWeight::BOLD).text_color(p.text_primary).child(t("Comments")))
+                            .when_some(count, |d, c| d.child(div().text_sm().text_color(p.text_secondary).child(c))),
                     )
                     .child(icon_button("sh-cm-close", "x", cx).on_click(cx.listener(|t, _, _, cx| {
                         t.show_comments = false;
@@ -906,11 +906,11 @@ impl ShortsPage {
             .flex_col()
             .w(px(380.))
             .h(h)
-            .rounded_xl()
+            .rounded(p.metrics.radius_card)
             .overflow_hidden()
-            .bg(p.surface)
+            .bg(p.surface_2)
             .border_1()
-            .border_color(p.border)
+            .border_color(p.border_strong)
             .child(header)
             .child(body)
             .into_any_element()
@@ -997,51 +997,147 @@ impl Render for ShortsPage {
         }
         let v = self.list[self.idx].clone();
         let rem = window.rem_size();
-        let yt_layout = store::settings_snapshot().shorts_yt_layout;
-        let available_h = if ui.fullscreen { ui.viewport.height.max(px(240.)) } else { (ui.viewport.height - px(88.)).max(px(400.)) };
-        let video_w = available_h * (9. / 16.);
-        // Use the space beside the video first. On small windows give the title its own row.
-        let side_space = if ui.fullscreen {
-            (ui.viewport.width - video_w) * 0.5 - rem * 2.
-        } else {
-            let comments_w = if self.show_comments { px(380.) + rem } else { px(0.) };
-            ui.content_width - video_w - comments_w - rem * 9.
-        };
-        // a title column narrower than this wrapped a word or two per line and split
-        // hashtags mid-word, in either layout
-        let below = side_space < rem * 12.;
-        let info_width = if yt_layout { px(250.) } else { side_space.min(px(250.)) };
-        let compact_channel = below && !ui.fullscreen && !v.channel_name.is_empty();
-        let caption_h = rem * if compact_channel { 4.5 } else { 3.5 };
-        let h = if below { available_h - caption_h } else { available_h };
+        let st = store::settings_snapshot();
+        let available_h = if ui.fullscreen { ui.viewport.height.max(px(240.)) } else { (ui.viewport.height - px(80.)).max(px(400.)) };
+        let h = available_h;
         let w = (h * (9. / 16.)).min(ui.viewport.width);
-        let title = |color: Hsla| {
-            selectable_text(SharedString::from(format!("shorts-title-{}", v.id)), v.title.clone())
-                .min_w_0()
-                .text_base()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(color)
-                .text_ellipsis().line_clamp(if below { 2 } else { 4 })
+        let cid = v.channel_id.clone();
+        let meta = self.meta.get(&v.id);
+        let ch = meta
+            .filter(|m| !m.channel.id.is_empty())
+            .map(|m| m.channel.clone())
+            .or_else(|| {
+                cid.clone().map(|id| ChannelItem {
+                    id,
+                    name: v.channel_name.clone(),
+                    avatar: v.channel_avatar.clone(),
+                    avatars: v.channel_avatars.clone(),
+                    handle: None,
+                    subscribers_text: None,
+                    video_count_text: None,
+                    description: None,
+                })
+            });
+        let subs_text = ch
+            .as_ref()
+            .and_then(|c| c.subscribers_text.clone())
+            .filter(|s| !s.is_empty() && !st.hide_subscriber_counts);
+        let sub_btn = if st.shorts_show_subscribe {
+            ch.as_ref().map(|c| crate::ui::cards::subscribe_button("sh-sub".into(), c, store::is_subscribed(&c.id), cx))
+        } else {
+            None
         };
-        let video_column = |video: Div| {
-            div().w(w).min_w_0().flex().flex_col().child(video).when(below, |d| {
+        let meta_line = meta
+            .and_then(|m| {
+                let mut parts: Vec<&str> = Vec::new();
+                if !st.hide_view_counts && st.show_shorts_views && !m.views_text.is_empty() {
+                    parts.push(m.views_text.as_str());
+                }
+                if st.show_shorts_date && !m.date_text.is_empty() {
+                    parts.push(m.date_text.as_str());
+                }
+                (!parts.is_empty()).then(|| parts.join(" • "))
+            })
+            .or_else(|| {
+                let mut parts: Vec<&str> = Vec::new();
+                if !st.hide_view_counts && st.show_shorts_views {
+                    if let Some(vw) = v.views_text.as_deref().filter(|s| !s.is_empty()) {
+                        parts.push(vw);
+                    }
+                }
+                if st.show_shorts_date {
+                    if let Some(dt) = v.published_text.as_deref().filter(|s| !s.is_empty()) {
+                        parts.push(dt);
+                    }
+                }
+                (!parts.is_empty()).then(|| parts.join(" • "))
+            });
+        let cid_overlay = cid.clone();
+        let video_overlay = div()
+            .id("shorts-video-overlay")
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .when(!ui.fullscreen, |d| d.rounded_b(p.metrics.radius_card))
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(hsla(0., 0., 0., 0.), 0.),
+                linear_color_stop(hsla(0., 0., 0., 0.88), 1.),
+            ))
+            .pt_12()
+            .px_3p5()
+            .pb(px(54.))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when(!v.channel_name.is_empty() || sub_btn.is_some(), |d| {
                 d.child(
-                    div().w_full().h(caption_h).pt_1()
-                        .child(title(if ui.fullscreen { white() } else { p.text }))
-                        .when(compact_channel, |d| {
-                            let channel = v.channel_id.clone();
-                            d.child(div().id("shorts-caption-channel").text_xs().text_color(p.text2).truncate()
-                                .child(gpui_kit::base::SelectableText::new(SharedString::from(format!("sh-ch-cap-{}", v.id)), v.channel_name.clone()))
-                                .when_some(channel, |d, id| d.cursor_pointer().on_click(move |_, window, cx| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .id("sh-chan-yt")
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .flex_1()
+                                .min_w_0()
+                                .cursor_pointer()
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
                                     if has_text_selection(window, cx) {
                                         return;
                                     }
-                                    navigate(Route::Channel(id.clone()), window, cx)
-                                })))
-                        }),
+                                    if let Some(c) = cid_overlay.clone() {
+                                        navigate(Route::Channel(c), window, cx);
+                                    }
+                                })
+                                .child(avatar(v.channel_avatar.as_deref(), px(32.), &v.channel_name, cx))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(white())
+                                                .truncate()
+                                                .child(gpui_kit::base::SelectableText::new(
+                                                    SharedString::from(format!("sh-ch-name-{}", v.id)),
+                                                    v.channel_name.clone(),
+                                                )),
+                                        )
+                                        .when_some(subs_text, |d, t| {
+                                            d.child(div().text_xs().text_color(hsla(0., 0., 1., 0.75)).truncate().child(t))
+                                        }),
+                                ),
+                        )
+                        .when_some(sub_btn, |d, btn| d.child(div().flex_none().child(btn))),
                 )
             })
-        };
+            .child(
+                selectable_text(SharedString::from(format!("shorts-title-{}", v.id)), v.title.clone())
+                    .min_w_0()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(white())
+                    .text_ellipsis()
+                    .line_clamp(2),
+            )
+            .when_some(meta_line, |d, t| {
+                d.child(
+                    selectable_text(SharedString::from(format!("sh-meta-{}", v.id)), t)
+                        .text_xs()
+                        .text_color(hsla(0., 0., 1., 0.78)),
+                )
+            });
+
         // Warm the next cover in the same cache the player uses while waiting for its first frame.
         if let Some(next) = self.list.get(self.idx + 1).filter(|_| ready) {
             let images = cx.global::<image_cache::Images>().0.clone();
@@ -1066,7 +1162,7 @@ impl Render for ShortsPage {
                         .absolute()
                         .top(offset - stride)
                         .size_full()
-                        .when(!ui.fullscreen, |d| d.rounded_xl())
+                        .when(!ui.fullscreen, |d| d.rounded(p.metrics.radius_card))
                         .overflow_hidden()
                         .bg(black())
                         .child(img(source).absolute().size_full().object_fit(fit)),
@@ -1081,10 +1177,12 @@ impl Render for ShortsPage {
             .absolute()
             .top(offset)
             .size_full()
-            .when(!ui.fullscreen, |d| d.rounded_xl())
+            .when(!ui.fullscreen, |d| d.rounded(p.metrics.radius_card))
             .overflow_hidden()
             .bg(black())
-            .child(crate::ui::slot::player_slot(cx));
+            .child(crate::ui::slot::player_slot(cx))
+            // deferred(1) paints over Shell's SlotFollower player surface while staying below dialogs/menus
+            .when(self.slide.is_none(), |d| d.child(deferred(video_overlay).with_priority(1)));
         if ui.fullscreen {
             return div()
                 .id("shorts-fs")
@@ -1095,14 +1193,10 @@ impl Render for ShortsPage {
                 .items_center()
                 .justify_center()
                 .on_scroll(cx.listener(Self::scroll_shorts))
-                .when(!below, |d| d.child(
-                    div().absolute().right((ui.viewport.width + w) * 0.5 + rem).bottom_4().w(side_space.min(px(250.))).child(title(white())),
-                ))
-                .child(video_column(cards.child(current)))
+                .child(cards.child(current))
                 .into_any_element();
         }
         let votes = self.votes.get(&v.id).cloned();
-        let cid = v.channel_id.clone();
         let watch_id = v.id.clone();
         let share_id = v.id.clone();
         // like and dislike work like the watch page's: saved here, and on the
@@ -1111,16 +1205,17 @@ impl Render for ShortsPage {
         let pop = self.rating_pop;
         let action_on = |id: &'static str, ic: &'static str, label: String, active: bool, cx: &App| {
             let p = pal(cx);
-            // like / dislike: a solid thumb in the same grey circle, as on youtube.com
+            // like / dislike: a solid thumb in the same circle, as on youtube.com
             let thumb = match ic {
                 "thumbs-up" => Some(1),
                 "thumbs-down" => Some(-1),
                 _ => None,
             };
             let glyph = match thumb {
-                Some(value) => super::watch::rating_icon(value, rating, pop, p.text, px(24.)),
-                None => icon(ic).size_6().text_color(if active { p.accent } else { p.text }).into_any_element(),
+                Some(value) => super::watch::rating_icon(value, rating, pop, p.text_primary, px(24.)),
+                None => icon(ic).size_6().text_color(if active { p.accent } else { p.text_primary }).into_any_element(),
             };
+            let highlight = active && thumb.is_none();
             div()
                 .id(id)
                 .flex()
@@ -1136,12 +1231,14 @@ impl Render for ShortsPage {
                         .justify_center()
                         .size_12()
                         .rounded_full()
-                        .bg(if active && thumb.is_none() { p.hover } else { p.chip })
-                        .hover(move |s| s.bg(p.hover))
+                        .bg(if highlight { p.accent_soft } else { p.surface_2 })
+                        .border_1()
+                        .border_color(if highlight { p.accent_border } else { p.border_subtle })
+                        .hover(move |s| s.bg(p.surface_3))
                         .active(move |s| s.bg(p.pressed()))
                         .child(glyph),
                 )
-                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(p.text).child(label))
+                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(p.text_secondary).child(label))
         };
         let action = |id: &'static str, ic: &'static str, label: String, cx: &App| action_on(id, ic, label, false, cx);
         let page = cx.entity().downgrade();
@@ -1174,10 +1271,8 @@ impl Render for ShortsPage {
         };
         let can_up = self.idx > 0;
         let can_down = self.idx + 1 < self.list.len();
-        let st = store::settings_snapshot();
-        let edge_nav = yt_layout && st.shorts_edge_nav;
-        let show_subscribe = yt_layout && st.shorts_show_subscribe;
-        let show_dislike = !yt_layout || st.shorts_show_dislike;
+        let edge_nav = st.shorts_edge_nav;
+        let show_dislike = st.shorts_show_dislike;
         let dislike_btn = show_dislike.then(|| {
             action_on(
                 "sh-dislike",
@@ -1188,86 +1283,6 @@ impl Render for ShortsPage {
             )
             .on_click(rate(-1))
         });
-        let info_panel = (!below).then(|| {
-            let meta = self.meta.get(&v.id);
-            let cid_yt = cid.clone();
-            let ch = meta
-                .filter(|m| !m.channel.id.is_empty())
-                .map(|m| m.channel.clone())
-                .or_else(|| {
-                    cid.clone().map(|id| ChannelItem {
-                        id,
-                        name: v.channel_name.clone(),
-                        avatar: v.channel_avatar.clone(),
-                        avatars: v.channel_avatars.clone(),
-                        handle: None,
-                        subscribers_text: None,
-                        video_count_text: None,
-                        description: None,
-                    })
-                });
-            let subs_text = ch.as_ref().and_then(|c| c.subscribers_text.clone()).filter(|s| !s.is_empty() && !store::settings_snapshot().hide_subscriber_counts);
-            let sub_btn = if show_subscribe {
-                ch.as_ref().map(|c| crate::ui::cards::subscribe_button("sh-sub".into(), c, store::is_subscribed(&c.id), cx))
-            } else {
-                None
-            };
-            let s_cfg = store::settings_snapshot();
-            let meta_line = meta.and_then(|m| {
-                let mut parts: Vec<&str> = Vec::new();
-                if !s_cfg.hide_view_counts && s_cfg.show_shorts_views && !m.views_text.is_empty() {
-                    parts.push(m.views_text.as_str());
-                }
-                if s_cfg.show_shorts_date && !m.date_text.is_empty() {
-                    parts.push(m.date_text.as_str());
-                }
-                (!parts.is_empty()).then(|| parts.join(" • "))
-            });
-            div()
-                .w(info_width)
-                .min_w_0()
-                .h(h)
-                .flex()
-                .flex_col()
-                .justify_end()
-                .gap_3()
-                .pb_4()
-                .child(
-                    div()
-                        .id("sh-chan-yt")
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .cursor_pointer()
-                        .on_click(move |_, window, cx| {
-                            if has_text_selection(window, cx) {
-                                return;
-                            }
-                            if let Some(c) = cid_yt.clone() {
-                                navigate(Route::Channel(c), window, cx);
-                            }
-                        })
-                        .child(avatar(v.channel_avatar.as_deref(), px(36.), &v.channel_name, cx))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.text)
-                                        .truncate()
-                                        .child(gpui_kit::base::SelectableText::new(SharedString::from(format!("sh-ch-name-{}", v.id)), v.channel_name.clone())),
-                                )
-                                .when_some(subs_text, |d, t| d.child(div().text_xs().text_color(p.text2).truncate().child(t))),
-                        ),
-                )
-                .when_some(sub_btn, |d, btn| d.child(div().flex().items_center().child(btn)))
-                .child(title(p.text))
-                .when_some(meta_line, |d, t| d.child(selectable_text(SharedString::from(format!("sh-meta-{}", v.id)), t).text_xs().text_color(p.text2)))
-        });
         div()
             .id("shorts")
             .size_full()
@@ -1275,19 +1290,16 @@ impl Render for ShortsPage {
             .flex()
             .items_center()
             .justify_center()
-            // Balance the wider title column when there is room beside the controls.
-            .when(!below && !self.show_comments, |d| d.pr((side_space - info_width).clamp(px(0.), rem * 4.)))
-            .gap_4()
+            .gap_3()
             .on_scroll(cx.listener(Self::scroll_shorts))
-            .children(info_panel)
-            .child(video_column(cards.child(current)))
+            .child(cards.child(current))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .justify_end()
                     .h(h)
-                    .gap_4()
+                    .gap_3p5()
                     .pb_4()
                     .child(
                         action_on(
@@ -1344,14 +1356,42 @@ impl Render for ShortsPage {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_4()
+                    .gap_3()
                     .when(edge_nav, |d| d.absolute().right(px(24.)).top_0().bottom_0().justify_center())
-                    .child(icon_button("sh-up", "arrow-up", cx).size_12().bg(p.chip).when(!can_up, |d| d.opacity(0.3)).on_click(cx.listener(|t, _, _, cx| t.step(-1, cx))))
-                    .child(icon_button("sh-down", "arrow-down", cx).size_12().bg(p.chip).when(!can_down, |d| d.opacity(0.3)).on_click(cx.listener(|t, _, _, cx| t.step(1, cx)))),
+                    .child(
+                        icon_button("sh-up", "arrow-up", cx)
+                            .size_12()
+                            .bg(p.surface_2)
+                            .border_1()
+                            .border_color(p.border_subtle)
+                            .when(!can_up, |d| d.opacity(0.3))
+                            .on_click(cx.listener(|t, _, _, cx| t.step(-1, cx))),
+                    )
+                    .child(
+                        icon_button("sh-down", "arrow-down", cx)
+                            .size_12()
+                            .bg(p.surface_2)
+                            .border_1()
+                            .border_color(p.border_subtle)
+                            .when(!can_down, |d| d.opacity(0.3))
+                            .on_click(cx.listener(|t, _, _, cx| t.step(1, cx))),
+                    ),
             )
             .when_some(panel_over, |d, panel| {
-                // deferred: the player is drawn over the page, and the panel goes over it
-                d.child(deferred(div().absolute().top_0().bottom_0().right(rem).flex().items_center().child(tracked(panel).shadow_2xl().rounded_xl())).with_priority(1))
+                // deferred(2): paints above both the player and the priority-1 bottom video overlay
+                d.child(
+                    deferred(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right(rem)
+                            .flex()
+                            .items_center()
+                            .child(tracked(panel).shadow_2xl().rounded(p.metrics.radius_card)),
+                    )
+                    .with_priority(2),
+                )
             })
             .into_any_element()
     }

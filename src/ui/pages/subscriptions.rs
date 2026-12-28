@@ -36,7 +36,7 @@ pub struct FeedPage {
     progress: Arc<(AtomicUsize, AtomicUsize)>,
     scroll: ListState,
     rows: Arc<Vec<SubscriptionRow>>,
-    row_width: Pixels,
+    row_size: (Pixels, Pixels, Pixels, bool),
     loading_older: bool,
 }
 
@@ -50,7 +50,7 @@ impl FeedPage {
             progress: Arc::new((AtomicUsize::new(0), AtomicUsize::new(0))),
             scroll: ListState::new(0, ListAlignment::Top, px(200.)),
             rows: Arc::new(Vec::new()),
-            row_width: px(0.),
+            row_size: (px(0.), px(0.), px(0.), false),
             loading_older: false,
         };
         s.load_cached();
@@ -227,8 +227,11 @@ impl FeedPage {
         }).detach();
     }
 
-    fn update_rows(&mut self, rows: Vec<SubscriptionRow>, width: Pixels, window: &mut Window, cx: &Context<Self>) {
-        if self.rows.as_ref() == &rows && self.row_width == width {
+    fn update_rows(&mut self, rows: Vec<SubscriptionRow>, width: Pixels, is_shorts: bool, window: &mut Window, cx: &Context<Self>) {
+        let rem = window.rem_size();
+        let row_gap = grid_row_gap(cx);
+        let key = (width, rem, row_gap, is_shorts);
+        if self.rows.as_ref() == &rows && self.row_size == key {
             return;
         }
         let old = self.rows.len();
@@ -237,14 +240,18 @@ impl FeedPage {
         if old != new {
             self.scroll.splice(shared..old, new - shared);
         }
-        if self.row_width != width {
+        if self.row_size != key {
             self.scroll.remeasure();
         } else if let Some(first) = self.rows.iter().zip(&rows).position(|(old, new)| old != new) {
             self.scroll.remeasure_items(first..shared);
         }
         self.rows = Arc::new(rows);
-        self.row_width = width;
-        let estimate = width * (9. / 16.) + window.rem_size() * 7.0 + grid_row_gap();
+        self.row_size = key;
+        let estimate = if is_shorts {
+            shorts_row_height_estimate(width, rem, cx)
+        } else {
+            video_row_height_estimate(width, rem, cx)
+        };
         let state = self.scroll.clone();
         let entity = cx.entity_id();
         window.on_next_frame(move |_, cx| {
@@ -265,7 +272,7 @@ impl Render for FeedPage {
         let width = content_width(cx);
         let kind = if s.hide_shorts && s.subscription_filter == Kind::Shorts { Kind::All } else { s.subscription_filter };
         let min_width = if kind == Kind::Shorts { 200.0 } else { 300.0 };
-        let (columns, card_w) = grid_columns(width, min_width, window.rem_size());
+        let (columns, card_w) = grid_columns(width, min_width, cx);
         if store::subscriptions().is_empty() && !crate::api::auth::signed_in() {
             return div().size_full().p_6().child(
                     div()
@@ -350,7 +357,7 @@ impl Render for FeedPage {
                 }
             });
         let rows = subscription_rows(filtered, columns, s.feed_group_by_day && kind != Kind::Shorts, crate::api::json::now());
-        self.update_rows(rows, card_w, window, cx);
+        self.update_rows(rows, card_w, kind == Kind::Shorts, window, cx);
 
         let rows = self.rows.clone();
         let body = if rows.is_empty() {
@@ -386,7 +393,7 @@ impl Render for FeedPage {
                                 video_card(&videos[index], card_w, true, cx)
                             }
                         }).collect();
-                        grid(cards, width).flex_nowrap().pb(grid_row_gap()).into_any_element()
+                        grid(cards, width, cx).flex_nowrap().pb(grid_row_gap(cx)).into_any_element()
                     }
                 }
             }).absolute().inset_0().px_6().into_any_element()
@@ -459,7 +466,7 @@ mod feed_selection_tests {
             progress: Arc::new((AtomicUsize::new(0), AtomicUsize::new(0))),
             scroll: ListState::new(0, ListAlignment::Top, px(200.)),
             rows: Arc::new(Vec::new()),
-            row_width: px(0.),
+            row_size: (px(0.), px(0.), px(0.), false),
             loading_older: false,
         };
 

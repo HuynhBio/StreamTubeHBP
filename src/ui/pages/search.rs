@@ -20,7 +20,7 @@ pub struct SearchPage {
     scroll: ListState,
     rows: Arc<Vec<SearchRow>>,
     rows_settings: Option<Arc<store::Settings>>,
-    row_geometry: (Pixels, Pixels),
+    row_geometry: (Pixels, Pixels, Pixels),
     serial: u64,
 }
 
@@ -59,7 +59,7 @@ impl SearchPage {
             scroll: ListState::new(0, ListAlignment::Top, px(240.)),
             rows: Arc::default(),
             rows_settings: None,
-            row_geometry: (px(0.), px(0.)),
+            row_geometry: (px(0.), px(0.), px(0.)),
             serial: 0,
         };
         s.load(cx);
@@ -238,8 +238,9 @@ impl Render for SearchPage {
         let available = content_width(cx);
         let width = available.min(px(1280.));
         let thumb_w = if width < px(900.) { px(240.).min(width * 0.45) } else { px(360.) };
+        let gap = grid_gap(cx);
         let rows_changed = self.sync_rows(&store::settings_snapshot());
-        let geometry = (available, window.rem_size());
+        let geometry = (available, window.rem_size(), gap);
         let resized = self.row_geometry != geometry;
         self.row_geometry = geometry;
         // A page with no new visible rows must wait for scroll progress before fetching again.
@@ -252,7 +253,7 @@ impl Render for SearchPage {
             // can reach results that have not been mounted yet.
             let scroll = self.scroll.clone();
             let entity = cx.entity_id();
-            let estimate = thumb_w * (9. / 16.) + geometry.1;
+            let estimate = thumb_w * (9. / 16.) + px(CARD_CHROME_PX) + gap;
             window.on_next_frame(move |_, cx| {
                 scroll.with_uniform_item_height(estimate);
                 cx.notify(entity);
@@ -350,9 +351,9 @@ impl Render for SearchPage {
                             .py_4()
                             .border_t_1()
                             .border_b_1()
-                            .border_color(p.border)
+                            .border_color(p.border_subtle)
                             .child(div().flex().items_center().gap_2().child(icon("zap").text_color(p.accent)).child(section_title("Shorts", cx)))
-                            .child(div().flex().gap_4().overflow_hidden().children(
+                            .child(div().flex().gap(gap).overflow_hidden().children(
                                 indices.iter().filter_map(|&index| items[index].as_video()).map(|video| shorts_card(video, px(190.), cx)),
                             ))
                             .into_any_element(),
@@ -372,7 +373,7 @@ impl Render for SearchPage {
                         }
                     };
                     // full width, so the results column sits in the middle on wide windows
-                    div().w_full().flex().justify_center().child(div().w(width).pb_4().child(element)).into_any_element()
+                    div().w_full().flex().justify_center().child(div().w(width).pb(gap).child(element)).into_any_element()
                 })
                 .absolute()
                 .inset_0()

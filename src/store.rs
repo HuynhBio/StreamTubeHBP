@@ -47,10 +47,45 @@ pub struct FavoriteChannel {
     pub avatar: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiStyle {
+    #[default]
+    Obsidian,
+    Cinema,
+    Bento,
+    Tiling,
+    Editorial,
+}
+
+impl UiStyle {
+    #[allow(dead_code)]
+    pub const ALL: &'static [Self] = &[
+        Self::Obsidian,
+        Self::Cinema,
+        Self::Bento,
+        Self::Tiling,
+        Self::Editorial,
+    ];
+
+    #[allow(dead_code)]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Obsidian => "Obsidian",
+            Self::Cinema => "Cinema",
+            Self::Bento => "Bento",
+            Self::Tiling => "Tiling",
+            Self::Editorial => "Editorial",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     // Appearance
+    #[serde(default)]
+    pub ui_style: UiStyle,
     pub theme: String,
     pub app_language: AppLanguage,
     pub accent: u32,
@@ -313,6 +348,7 @@ impl Default for Settings {
             sb.insert(c.to_string(), a.to_string());
         }
         Self {
+            ui_style: UiStyle::default(),
             theme: "dark".into(),
             app_language: AppLanguage::default(),
             accent: 0xff0033,

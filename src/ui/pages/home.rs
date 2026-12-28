@@ -198,7 +198,7 @@ pub struct HomePage {
     scroll: ListState,
     chip_scroll: ScrollHandle,
     rows: Arc<Vec<FeedRow>>,
-    row_size: (Pixels, Pixels),
+    row_size: (Pixels, Pixels, Pixels),
     serial: u64,
     feed_hidden: bool,
     /// redraws the music mode button when the mode changes elsewhere
@@ -215,8 +215,9 @@ enum FeedRow {
 }
 
 fn feed_rows(items: &[Item], settings: &store::Settings, columns: usize, width: Pixels, rem: Pixels, cx: &App) -> Vec<FeedRow> {
-    let shorts_count = ((f32::from(width + rem) / f32::from(px(200.) + rem)).ceil() as usize).clamp(1, 8);
-    let row_gap = grid_row_gap();
+    let col_gap = grid_gap(cx);
+    let shorts_count = ((f32::from(width + col_gap) / f32::from(px(200.) + col_gap)).ceil() as usize).clamp(1, 8);
+    let row_gap = grid_row_gap(cx);
     let section_gap = rem * 2.0;
     let mut cards = Vec::new();
     let mut shorts = Vec::new();
@@ -270,6 +271,7 @@ fn render_feed_row(row: &FeedRow, items: &[Item], card_width: Pixels, cx: &mut A
         FeedRow::Cards { indices, gap } => grid(
             indices.iter().map(|&index| grid_item(&items[index], card_width, true, cx)).collect(),
             card_width,
+            cx,
         ).flex_nowrap().pb(*gap).into_any_element(),
         FeedRow::Shorts { indices, gap } => {
             let p = pal(cx);
@@ -280,7 +282,7 @@ fn render_feed_row(row: &FeedRow, items: &[Item], card_width: Pixels, cx: &mut A
                 .gap_4()
                 .pb(*gap)
                 .child(div().flex().items_center().gap_2().child(icon("zap").text_color(p.accent)).child(section_title("Shorts", cx)))
-                .child(div().flex().gap_4().overflow_hidden().children(
+                .child(div().flex().gap(grid_gap(cx)).overflow_hidden().children(
                     indices.iter().filter_map(|&index| items[index].as_video()).map(|video| shorts_card(video, px(200.), cx)),
                 ))
                 .into_any_element()
@@ -299,7 +301,7 @@ impl HomePage {
             scroll: ListState::new(0, ListAlignment::Top, px(0.)),
             chip_scroll: ScrollHandle::new(),
             rows: Arc::default(),
-            row_size: (px(0.), px(0.)),
+            row_size: (px(0.), px(0.), px(0.)),
             serial: 0,
             feed_hidden: false,
             _music: cx.observe_global::<crate::ui::music::MusicMode>(|this, cx| {
@@ -535,7 +537,8 @@ impl HomePage {
     }
 
     fn sync_rows(&mut self, rows: Vec<FeedRow>, card_width: Pixels, rem: Pixels, window: &Window, cx: &Context<Self>) -> bool {
-        let geometry_changed = self.row_size != (card_width, rem);
+        let row_gap = grid_row_gap(cx);
+        let geometry_changed = self.row_size != (card_width, rem, row_gap);
         if !geometry_changed && self.rows.as_ref() == &rows {
             return false;
         }
@@ -552,13 +555,13 @@ impl HomePage {
             self.scroll.remeasure_items(first_changed..shared);
         }
         self.rows = Arc::new(rows);
-        self.row_size = (card_width, rem);
+        self.row_size = (card_width, rem, row_gap);
 
         // Width changes clear the list's estimates during layout. Seed any still
         // unmeasured rows after that layout so the scrollbar can reach the end.
         let state = self.scroll.clone();
         let entity = cx.entity_id();
-        let estimate = card_width * (9. / 16.) + rem * 7.0 + grid_row_gap();
+        let estimate = video_row_height_estimate(card_width, rem, cx);
         window.on_next_frame(move |_, cx| {
             state.with_uniform_item_height(estimate);
             cx.notify(entity);
@@ -576,7 +579,7 @@ impl Render for HomePage {
         }
         let rem = window.rem_size();
         let width = content_width(cx);
-        let (columns, card_width) = grid_columns(width, 300.0, rem);
+        let (columns, card_width) = grid_columns(width, 300.0, cx);
         if crate::offline::is_network_offline() {
             let warn_color: Hsla = rgb(0xef4444).into();
             let off_items: Arc<Vec<Item>> = Arc::new(

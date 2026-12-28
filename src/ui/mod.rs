@@ -17,11 +17,127 @@ use gpui_kit::*;
 pub use gpui_kit::prelude::*;
 use std::sync::Arc;
 
-// ───────────────────────── palette ─────────────────────────
+// ───────────────────────── palette & design tokens ─────────────────────────
+
+fn rgba_alpha(hex: u32, alpha: f32) -> Hsla {
+    let mut c: Hsla = rgb(hex).into();
+    c.a = alpha;
+    c
+}
+
+/// Geometry and layout density tokens for the active [`crate::store::UiStyle`].
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UiMetrics {
+    pub shell_pad: Rems,
+    pub shell_gap: Rems,
+    pub radius_shell: Rems,
+    pub radius_card: Rems,
+    pub radius_control: Rems,
+    pub grid_gap: Pixels,
+    pub grid_col_offset: i32,
+    pub show_status_bar: bool,
+    pub card_always_surface: bool,
+}
+
+impl UiMetrics {
+    pub fn for_style(style: crate::store::UiStyle) -> Self {
+        use crate::store::UiStyle;
+        match style {
+            UiStyle::Obsidian => Self {
+                shell_pad: rems(0.0),
+                shell_gap: rems(0.0),
+                radius_shell: rems(0.0),
+                radius_card: rems(0.75),
+                radius_control: rems(0.5),
+                grid_gap: px(14.0),
+                grid_col_offset: 0,
+                show_status_bar: false,
+                card_always_surface: false,
+            },
+            UiStyle::Cinema => Self {
+                shell_pad: rems(0.0),
+                shell_gap: rems(0.0),
+                radius_shell: rems(0.0),
+                radius_card: rems(0.875),
+                radius_control: rems(0.625),
+                grid_gap: px(20.0),
+                grid_col_offset: -1,
+                show_status_bar: false,
+                card_always_surface: false,
+            },
+            UiStyle::Bento => Self {
+                shell_pad: rems(0.5),
+                shell_gap: rems(0.5),
+                radius_shell: rems(1.0),
+                radius_card: rems(1.0),
+                radius_control: rems(0.75),
+                grid_gap: px(16.0),
+                grid_col_offset: 0,
+                show_status_bar: false,
+                card_always_surface: true,
+            },
+            UiStyle::Tiling => Self {
+                shell_pad: rems(0.0),
+                shell_gap: rems(0.0),
+                radius_shell: rems(0.0),
+                radius_card: rems(0.25),
+                radius_control: rems(0.2),
+                grid_gap: px(8.0),
+                grid_col_offset: 1,
+                show_status_bar: true,
+                card_always_surface: true,
+            },
+            UiStyle::Editorial => Self {
+                shell_pad: rems(0.0),
+                shell_gap: rems(0.0),
+                radius_shell: rems(0.0),
+                radius_card: rems(0.625),
+                radius_control: rems(0.5),
+                grid_gap: px(18.0),
+                grid_col_offset: 0,
+                show_status_bar: false,
+                card_always_surface: false,
+            },
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct Pal {
     pub dark: bool,
+    #[allow(dead_code)]
+    pub style: crate::store::UiStyle,
+    #[allow(dead_code)]
+    pub metrics: UiMetrics,
+    // 4-tier surface elevation & semantic tokens (Phases 1-5)
+    #[allow(dead_code)]
+    pub shell_bg: Hsla,
+    #[allow(dead_code)]
+    pub canvas: Hsla,
+    #[allow(dead_code)]
+    pub surface_1: Hsla,
+    #[allow(dead_code)]
+    pub surface_2: Hsla,
+    #[allow(dead_code)]
+    pub surface_3: Hsla,
+    #[allow(dead_code)]
+    pub surface_overlay: Hsla,
+    #[allow(dead_code)]
+    pub border_subtle: Hsla,
+    #[allow(dead_code)]
+    pub border_strong: Hsla,
+    #[allow(dead_code)]
+    pub text_primary: Hsla,
+    #[allow(dead_code)]
+    pub text_secondary: Hsla,
+    #[allow(dead_code)]
+    pub text_muted: Hsla,
+    #[allow(dead_code)]
+    pub accent_soft: Hsla,
+    #[allow(dead_code)]
+    pub accent_border: Hsla,
+    // Legacy aliases preserved for backward compatibility across existing views
     pub bg: Hsla,
     pub surface: Hsla,
     pub surface2: Hsla,
@@ -48,43 +164,191 @@ impl Pal {
         if self.dark { rgb(0x4a4a4a).into() } else { rgb(0xd4d4d4).into() }
     }
 
-    pub fn new(dark: bool, accent: u32) -> Self {
-        if dark {
-            Self {
-                dark,
-                bg: rgb(0x0f0f0f).into(),
-                surface: rgb(0x212121).into(),
-                surface2: rgb(0x282828).into(),
-                hover: rgb(0x3a3a3a).into(),
-                border: rgb(0x303030).into(),
-                text: rgb(0xf1f1f1).into(),
-                text2: rgb(0xaaaaaa).into(),
-                text3: rgb(0x717171).into(),
-                accent: rgb(accent).into(),
-                link: rgb(0x3ea6ff).into(),
-                chip: rgb(0x272727).into(),
-                chip_active_bg: rgb(0xf1f1f1).into(),
-                chip_active_fg: rgb(0x0f0f0f).into(),
-                members: rgb(0x2ba640).into(),
-            }
-        } else {
-            Self {
-                dark,
-                bg: rgb(0xffffff).into(),
-                surface: rgb(0xf2f2f2).into(),
-                surface2: rgb(0xffffff).into(),
-                hover: rgb(0xe5e5e5).into(),
-                border: rgb(0xe0e0e0).into(),
-                text: rgb(0x0f0f0f).into(),
-                text2: rgb(0x606060).into(),
-                text3: rgb(0x909090).into(),
-                accent: rgb(accent).into(),
-                link: rgb(0x065fd4).into(),
-                chip: rgb(0xf2f2f2).into(),
-                chip_active_bg: rgb(0x0f0f0f).into(),
-                chip_active_fg: rgb(0xffffff).into(),
-                members: rgb(0x2ba640).into(),
-            }
+    pub fn new(style: crate::store::UiStyle, dark: bool, accent: u32) -> Self {
+        use crate::store::UiStyle;
+        let metrics = UiMetrics::for_style(style);
+        let (
+            shell_bg,
+            canvas,
+            surface_1,
+            surface_2,
+            surface_3,
+            surface_overlay,
+            border_subtle,
+            border_strong,
+            text_primary,
+            text_secondary,
+            text_muted,
+        ): (Hsla, Hsla, Hsla, Hsla, Hsla, Hsla, Hsla, Hsla, Hsla, Hsla, Hsla) = match (style, dark) {
+            (UiStyle::Obsidian, true) => (
+                rgb(0x0B0C0E).into(),
+                rgb(0x0B0C0E).into(),
+                rgb(0x111216).into(),
+                rgb(0x17191E).into(),
+                rgb(0x1F2229).into(),
+                rgba_alpha(0x1C1F26, 0.96),
+                rgba_alpha(0xFFFFFF, 0.06),
+                rgba_alpha(0xFFFFFF, 0.13),
+                rgb(0xF3F4F6).into(),
+                rgb(0x9BA1A6).into(),
+                rgb(0x6B7280).into(),
+            ),
+            (UiStyle::Obsidian, false) => (
+                rgb(0xF4F5F7).into(),
+                rgb(0xF4F5F7).into(),
+                rgb(0xFFFFFF).into(),
+                rgb(0xFFFFFF).into(),
+                rgb(0xECEEF2).into(),
+                rgba_alpha(0xFFFFFF, 0.97),
+                rgba_alpha(0x000000, 0.07),
+                rgba_alpha(0x000000, 0.14),
+                rgb(0x111827).into(),
+                rgb(0x4B5563).into(),
+                rgb(0x9CA3AF).into(),
+            ),
+            (UiStyle::Cinema, true) => (
+                rgb(0x050507).into(),
+                rgb(0x050507).into(),
+                rgb(0x0A0A0E).into(),
+                rgb(0x111118).into(),
+                rgb(0x1A1A24).into(),
+                rgba_alpha(0x111118, 0.96),
+                rgba_alpha(0xFFFFFF, 0.05),
+                rgba_alpha(0xFFFFFF, 0.11),
+                rgb(0xFAFAFC).into(),
+                rgb(0x9898A6).into(),
+                rgb(0x5E5E6E).into(),
+            ),
+            (UiStyle::Cinema, false) => (
+                rgb(0xF3F3F7).into(),
+                rgb(0xF3F3F7).into(),
+                rgb(0xFAFAFC).into(),
+                rgb(0xFFFFFF).into(),
+                rgb(0xEAEAEE).into(),
+                rgba_alpha(0xFFFFFF, 0.97),
+                rgba_alpha(0x000000, 0.07),
+                rgba_alpha(0x000000, 0.14),
+                rgb(0x0D0D14).into(),
+                rgb(0x4E4E60).into(),
+                rgb(0x8C8C9E).into(),
+            ),
+            (UiStyle::Bento, true) => (
+                rgb(0x090A0D).into(),
+                rgb(0x12141A).into(),
+                rgb(0x12141A).into(),
+                rgb(0x1A1D26).into(),
+                rgb(0x232734).into(),
+                rgba_alpha(0x1A1D26, 0.96),
+                rgba_alpha(0xFFFFFF, 0.07),
+                rgba_alpha(0xFFFFFF, 0.14),
+                rgb(0xF4F5F8).into(),
+                rgb(0x9CA3B2).into(),
+                rgb(0x687082).into(),
+            ),
+            (UiStyle::Bento, false) => (
+                rgb(0xE4E7EE).into(),
+                rgb(0xFFFFFF).into(),
+                rgb(0xFFFFFF).into(),
+                rgb(0xF4F6FA).into(),
+                rgb(0xE9ECF3).into(),
+                rgba_alpha(0xFFFFFF, 0.97),
+                rgba_alpha(0x0F172A, 0.08),
+                rgba_alpha(0x0F172A, 0.15),
+                rgb(0x0F172A).into(),
+                rgb(0x475569).into(),
+                rgb(0x94A3B8).into(),
+            ),
+            (UiStyle::Tiling, true) => (
+                rgb(0x0D0E11).into(),
+                rgb(0x0D0E11).into(),
+                rgb(0x111317).into(),
+                rgb(0x16181D).into(),
+                rgb(0x1E2128).into(),
+                rgba_alpha(0x16181D, 0.97),
+                rgba_alpha(0xFFFFFF, 0.09),
+                rgba_alpha(0xFFFFFF, 0.18),
+                rgb(0xE6E8EC).into(),
+                rgb(0x8F96A3).into(),
+                rgb(0x5C6370).into(),
+            ),
+            (UiStyle::Tiling, false) => (
+                rgb(0xECEEF0).into(),
+                rgb(0xF8F9FA).into(),
+                rgb(0xF1F3F5).into(),
+                rgb(0xFFFFFF).into(),
+                rgb(0xE6E9ED).into(),
+                rgba_alpha(0xFFFFFF, 0.98),
+                rgba_alpha(0x000000, 0.11),
+                rgba_alpha(0x000000, 0.22),
+                rgb(0x14171A).into(),
+                rgb(0x495057).into(),
+                rgb(0x868E96).into(),
+            ),
+            (UiStyle::Editorial, true) => (
+                rgb(0x13110F).into(),
+                rgb(0x13110F).into(),
+                rgb(0x1B1815).into(),
+                rgb(0x24201C).into(),
+                rgb(0x2E2924).into(),
+                rgba_alpha(0x24201C, 0.96),
+                rgba_alpha(0xF2ECE4, 0.08),
+                rgba_alpha(0xF2ECE4, 0.16),
+                rgb(0xF2ECE4).into(),
+                rgb(0xB5AA9C).into(),
+                rgb(0x7C7266).into(),
+            ),
+            (UiStyle::Editorial, false) => (
+                rgb(0xF6F3EE).into(),
+                rgb(0xF6F3EE).into(),
+                rgb(0xEFECE5).into(),
+                rgb(0xFFFFFF).into(),
+                rgb(0xE6E1D7).into(),
+                rgba_alpha(0xFFFFFF, 0.97),
+                rgba_alpha(0x3B2F23, 0.09),
+                rgba_alpha(0x3B2F23, 0.18),
+                rgb(0x1F1A14).into(),
+                rgb(0x5C5246).into(),
+                rgb(0x93887A).into(),
+            ),
+        };
+
+        let accent_hsla: Hsla = rgb(accent).into();
+        let accent_soft = rgba_alpha(accent, 0.14);
+        let accent_border = rgba_alpha(accent, 0.50);
+        let link = if dark { rgb(0x3ea6ff).into() } else { rgb(0x065fd4).into() };
+
+        Self {
+            dark,
+            style,
+            metrics,
+            shell_bg,
+            canvas,
+            surface_1,
+            surface_2,
+            surface_3,
+            surface_overlay,
+            border_subtle,
+            border_strong,
+            text_primary,
+            text_secondary,
+            text_muted,
+            accent_soft,
+            accent_border,
+            // Legacy mappings
+            bg: canvas,
+            surface: surface_1,
+            surface2: surface_2,
+            hover: surface_3,
+            border: border_subtle,
+            text: text_primary,
+            text2: text_secondary,
+            text3: text_muted,
+            accent: accent_hsla,
+            link,
+            chip: surface_3,
+            chip_active_bg: text_primary,
+            chip_active_fg: canvas,
+            members: rgb(0x2ba640).into(),
         }
     }
 }
@@ -108,7 +372,7 @@ pub fn apply_theme(window: Option<&mut Window>, cx: &mut App) {
         "system" => window.as_ref().map(|w| matches!(w.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)).unwrap_or(true),
         _ => true,
     };
-    let p = Pal::new(dark, s.accent);
+    let p = Pal::new(s.ui_style, dark, s.accent);
     cx.set_global(p);
     let rem = rem_size_for_scale(s.ui_scale);
     gpui_kit::component::Theme::change(
@@ -674,8 +938,9 @@ pub fn wordmark(cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::rem_size_for_scale;
-    use gpui_kit::px;
+    use super::{Pal, UiMetrics, rem_size_for_scale};
+    use crate::store::{Settings, UiStyle};
+    use gpui_kit::{px, rems};
 
     #[test]
     fn rem_size_clamps_and_scales_base_16() {
@@ -683,7 +948,51 @@ mod tests {
         assert_eq!(rem_size_for_scale(0.5), px(8.0));
         assert_eq!(rem_size_for_scale(0.9), px(14.4));
         assert_eq!(rem_size_for_scale(1.0), px(16.0));
+        assert_eq!(rem_size_for_scale(1.1), px(17.6));
         assert_eq!(rem_size_for_scale(1.25), px(20.0));
         assert_eq!(rem_size_for_scale(2.0), px(24.0));
+    }
+
+    #[test]
+    fn ui_style_serde_defaults_and_roundtrips() {
+        let legacy: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.ui_style, UiStyle::Obsidian);
+        for &style in UiStyle::ALL {
+            let encoded = serde_json::to_string(&style).unwrap();
+            let decoded: UiStyle = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, style);
+        }
+    }
+
+    #[test]
+    fn all_five_ui_styles_produce_valid_metrics_and_accent_tokens() {
+        assert_eq!(UiMetrics::for_style(UiStyle::Bento).shell_pad, rems(0.5));
+        assert_eq!(UiMetrics::for_style(UiStyle::Bento).radius_shell, rems(1.0));
+        assert_eq!(UiMetrics::for_style(UiStyle::Cinema).grid_col_offset, -1);
+        assert_eq!(UiMetrics::for_style(UiStyle::Tiling).grid_col_offset, 1);
+        assert!(UiMetrics::for_style(UiStyle::Tiling).show_status_bar);
+        assert!(UiMetrics::for_style(UiStyle::Bento).card_always_surface);
+        assert!(!UiMetrics::for_style(UiStyle::Obsidian).card_always_surface);
+
+        const ACCENTS: [u32; 7] = [0xff0033, 0xf0307e, 0xab47bc, 0x3ea6ff, 0x00bfa5, 0x2ba640, 0xffa000];
+        for &style in UiStyle::ALL {
+            for dark in [true, false] {
+                for accent in ACCENTS {
+                    let p = Pal::new(style, dark, accent);
+                    assert_eq!(p.style, style);
+                    assert_eq!(p.dark, dark);
+                    assert!((p.accent_soft.a - 0.14).abs() < 1e-5);
+                    assert!((p.accent_border.a - 0.50).abs() < 1e-5);
+                    assert!(p.surface_overlay.a >= 0.95);
+                    assert!(p.border_strong.a > p.border_subtle.a);
+                    assert_eq!(p.bg, p.canvas);
+                    assert_eq!(p.surface, p.surface_1);
+                    assert_eq!(p.surface2, p.surface_2);
+                    assert_eq!(p.text, p.text_primary);
+                    assert_eq!(p.text2, p.text_secondary);
+                    assert_eq!(p.text3, p.text_muted);
+                }
+            }
+        }
     }
 }

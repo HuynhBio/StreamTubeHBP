@@ -1536,10 +1536,10 @@ impl Render for PlayerView {
                     .right_3()
                     .max_w(px(340.))
                     .p_3()
-                    .rounded_xl()
-                    .bg(hsla(0., 0., 0.08, 0.92))
+                    .rounded(p.metrics.radius_card)
+                    .bg(p.surface_overlay)
                     .border_1()
-                    .border_color(hsla(0., 0., 1., 0.16))
+                    .border_color(p.border_strong)
                     .shadow_xl()
                     .flex()
                     .flex_col()
@@ -1551,16 +1551,16 @@ impl Render for PlayerView {
                             .items_center()
                             .gap_2p5()
                             .child(if let Some(th) = track.thumbnail.clone() {
-                                img(SharedString::from(th)).size(px(44.)).rounded_lg().object_fit(ObjectFit::Cover).into_any_element()
+                                img(SharedString::from(th)).size(px(44.)).rounded(p.metrics.radius_control).object_fit(ObjectFit::Cover).into_any_element()
                             } else {
                                 div()
                                     .size(px(44.))
-                                    .rounded_lg()
-                                    .bg(hsla(0., 0., 1., 0.12))
+                                    .rounded(p.metrics.radius_control)
+                                    .bg(p.surface_3)
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(icon("music").size_5().text_color(white()))
+                                    .child(icon("music").size_5().text_color(p.accent))
                                     .into_any_element()
                             })
                             .child(
@@ -1569,8 +1569,8 @@ impl Render for PlayerView {
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
-                                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(white()).truncate().child(track.title.clone()))
-                                    .when(!sub.is_empty(), |d| d.child(div().text_xs().text_color(hsla(0., 0., 0.8, 1.)).truncate().child(sub))),
+                                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text_primary).truncate().child(track.title.clone()))
+                                    .when(!sub.is_empty(), |d| d.child(div().text_xs().text_color(p.text_secondary).truncate().child(sub))),
                             )
                             .child(
                                 div()
@@ -1581,8 +1581,8 @@ impl Render for PlayerView {
                                     .items_center()
                                     .justify_center()
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(hsla(0., 0., 1., 0.15)))
-                                    .child(icon("x").size_4().text_color(white()))
+                                    .hover(move |s| s.bg(p.surface_3))
+                                    .child(icon("x").size_4().text_color(p.text_secondary))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.music_result = None;
@@ -1626,13 +1626,15 @@ impl Render for PlayerView {
                                     .px_3()
                                     .py_1()
                                     .rounded_full()
-                                    .bg(hsla(0., 0., 1., 0.14))
+                                    .bg(p.surface_3)
+                                    .border_1()
+                                    .border_color(p.border_subtle)
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(white())
+                                    .text_color(p.text_primary)
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(hsla(0., 0., 1., 0.22)))
-                                    .child(icon("copy").size_3p5().text_color(white()))
+                                    .hover(move |s| s.bg(p.surface_2))
+                                    .child(icon("copy").size_3p5().text_color(p.text_primary))
                                     .child(translate("Copy"))
                                     .on_click(move |_, _, cx| {
                                         cx.stop_propagation();
@@ -1772,16 +1774,19 @@ impl Render for PlayerView {
                     .gap_2()
                     .px_4()
                     .py_2()
-                    .rounded_md()
-                    .bg(hsla(0., 0., 0., 0.75))
+                    .rounded(p.metrics.radius_control)
+                    .bg(p.surface_overlay)
                     .border_1()
-                    .border_color(hsla(0., 0., 1., 0.3))
-                    .text_color(white())
+                    .border_color(p.border_strong)
+                    .shadow_lg()
+                    .text_color(p.text_primary)
                     .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
+                    .hover(move |s| s.bg(p.surface_3))
                     .child(div().size_2().rounded_full().bg(rgb(services::sponsor_category_color(&seg.category))))
                     .child(tf!("Skip {0}", translate(services::sponsor_category_name(&seg.category))))
-                    .child(icon("skip-forward").size_4().text_color(white()))
+                    .child(icon("skip-forward").size_4().text_color(p.text_primary))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         pp.update(cx, |p, _| p.seek_to(end))
@@ -1801,11 +1806,16 @@ impl Render for PlayerView {
                     .gap_2()
                     .px_4()
                     .py_2()
-                    .rounded_md()
-                    .bg(hsla(0., 0., 0., 0.75))
-                    .text_color(white())
+                    .rounded(p.metrics.radius_control)
+                    .bg(p.surface_overlay)
+                    .border_1()
+                    .border_color(p.border_strong)
+                    .shadow_lg()
+                    .text_color(p.text_primary)
                     .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
+                    .hover(move |s| s.bg(p.surface_3))
                     .child(icon("sparkles").size_4().text_color(rgb(0xff1684)))
                     .child(translate("Jump to highlight"))
                     .on_click(move |_, _, cx| {
@@ -3540,6 +3550,7 @@ impl PlayerView {
                 }
             }));
         }
+        let p = pal(cx);
         let player = self.player.clone();
         div()
             .id("stats")
@@ -3549,10 +3560,13 @@ impl PlayerView {
             .max_w(px(470.))
             .p_3()
             .pr_8()
-            .rounded_lg()
-            .bg(hsla(0., 0., 0., 0.72))
+            .rounded(p.metrics.radius_card)
+            .bg(p.surface_overlay)
+            .border_1()
+            .border_color(p.border_strong)
+            .shadow_xl()
             .text_xs()
-            .text_color(white())
+            .text_color(p.text_primary)
             .occlude()
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
@@ -3565,10 +3579,10 @@ impl PlayerView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_sm()
+                    .rounded(p.metrics.radius_control)
                     .cursor_pointer()
-                    .hover(|s| s.bg(hsla(0., 0., 1., 0.15)))
-                    .child(icon("x").size_4().text_color(white()))
+                    .hover(move |s| s.bg(p.surface_3))
+                    .child(icon("x").size_4().text_color(p.text_secondary))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         player.update(cx, |p, cx| {
@@ -3581,13 +3595,14 @@ impl PlayerView {
                 div()
                     .flex()
                     .gap_3()
-                    .child(div().w(px(130.)).flex_none().text_right().font_weight(FontWeight::SEMIBOLD).child(translate(k)))
-                    .child(crate::ui::widgets::selectable_text(SharedString::from(format!("stats-v-{i}")), v).flex_1().text_color(hsla(0., 0., 1., 0.85)))
+                    .child(div().w(px(130.)).flex_none().text_right().font_weight(FontWeight::SEMIBOLD).text_color(p.text_primary).child(translate(k)))
+                    .child(crate::ui::widgets::selectable_text(SharedString::from(format!("stats-v-{i}")), v).flex_1().text_color(p.text_secondary))
             }))
             .with_animation("stats-in", Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()), |d, t| d.opacity(t))
     }
 
     fn render_menu(&mut self, menu: Menu, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal(cx);
         let pl = self.player.read(cx);
         let row = |id: SharedString, icon_name: Option<&str>, label: String, value: Option<String>, active: bool| {
             div()
@@ -3600,11 +3615,23 @@ impl PlayerView {
                 .w_full()
                 .cursor_pointer()
                 .text_sm()
-                .text_color(white())
-                .hover(|s| s.bg(hsla(0., 0., 1., 0.1)))
-                .child(div().w_5().flex_none().when_some(icon_name.map(str::to_string), |d, n| d.child(icon(&n).size_5().text_color(white()))).when(active && icon_name.is_none(), |d| d.child(icon("check").size_5().text_color(white()))))
+                .text_color(p.text_primary)
+                .when(active, |d| d.bg(p.accent_soft).font_weight(FontWeight::MEDIUM))
+                .hover(move |s| s.bg(if active { p.accent_soft } else { p.surface_3 }))
+                .child(
+                    div()
+                        .w_5()
+                        .flex_none()
+                        .when_some(icon_name.map(str::to_string), |d, n| {
+                            d.child(icon(&n).size_5().text_color(if active { p.accent } else { p.text_secondary }))
+                        })
+                        .when(active && icon_name.is_none(), |d| d.child(icon("check").size_5().text_color(p.accent))),
+                )
                 .child(div().flex_1().min_w_0().truncate().child(label))
-                .when_some(value, |d, v| d.child(div().max_w(px(120.)).truncate().text_color(hsla(0., 0., 1., 0.7)).child(v)).child(icon("chevron-right").size_4().flex_none().text_color(white())))
+                .when_some(value, |d, v| {
+                    d.child(div().max_w(px(120.)).truncate().text_color(p.text_secondary).child(v))
+                        .child(icon("chevron-right").size_4().flex_none().text_color(p.text_secondary))
+                })
         };
         let header = |title: &str, back: Menu, cx: &mut Context<Self>| {
             div()
@@ -3615,12 +3642,13 @@ impl PlayerView {
                 .px_3()
                 .h_10()
                 .border_b_1()
-                .border_color(hsla(0., 0., 1., 0.2))
+                .border_color(p.border_subtle)
                 .cursor_pointer()
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(white())
-                .child(icon("chevron-left").size_5().flex_none().text_color(white()))
+                .text_color(p.text_primary)
+                .hover(move |s| s.bg(p.surface_3))
+                .child(icon("chevron-left").size_5().flex_none().text_color(p.text_primary))
                 .child(div().flex_1().min_w_0().truncate().child(translate(title).to_string()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = Some(back);
@@ -3632,12 +3660,15 @@ impl PlayerView {
             .absolute()
             .right_3()
             .bottom(px(64.))
-            .w(px(320.))
+            .w(rems(20.))
             .max_h(px(380.))
             .overflow_y_scroll()
             .py_2()
-            .rounded_xl()
-            .bg(hsla(0., 0., 0.11, 0.92))
+            .rounded(p.metrics.radius_card)
+            .bg(p.surface_overlay)
+            .border_1()
+            .border_color(p.border_strong)
+            .shadow_2xl()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
             // any press outside the menu closes it, anywhere in the window
@@ -3742,17 +3773,19 @@ impl PlayerView {
                 // the sign is drawn, not typeset: font glyphs for "−" and "+" differ in
                 // width and height, so they looked off-centre in the circle
                 let round_btn = |id: &'static str, plus: bool| {
-                    let bar = || div().absolute().rounded_full().bg(white());
+                    let bar = || div().absolute().rounded_full().bg(p.text_primary);
                     div()
                         .id(id)
                         .relative()
                         .size(px(32.))
                         .flex_none()
                         .rounded_full()
-                        .bg(hsla(0., 0., 1., 0.15))
+                        .bg(p.surface_3)
+                        .border_1()
+                        .border_color(p.border_subtle)
                         .cursor_pointer()
-                        .child(bar().left(px(10.)).top(px(15.)).w(px(12.)).h(px(2.)))
-                        .when(plus, |d| d.child(bar().left(px(15.)).top(px(10.)).w(px(2.)).h(px(12.))))
+                        .child(bar().left(px(9.)).top(px(14.)).w(px(12.)).h(px(2.)))
+                        .when(plus, |d| d.child(bar().left(px(14.)).top(px(9.)).w(px(2.)).h(px(12.))))
                 };
                 let slider = div()
                     .id("speed-slider")
@@ -3769,9 +3802,9 @@ impl PlayerView {
                             .w_full()
                             .h(px(4.))
                             .rounded_full()
-                            .bg(hsla(0., 0., 1., 0.2))
-                            .child(div().h_full().rounded_full().w(relative(frac)).bg(white()))
-                            .child(div().absolute().top(px(-8.)).left(relative(frac)).ml(px(-10.)).size(px(20.)).rounded_full().bg(white())),
+                            .bg(p.border_strong)
+                            .child(div().h_full().rounded_full().w(relative(frac)).bg(p.accent))
+                            .child(div().absolute().top(px(-8.)).left(relative(frac)).ml(px(-10.)).size(px(20.)).rounded_full().bg(p.accent)),
                     )
                     .on_mouse_down(
                         MouseButton::Left,
@@ -3800,19 +3833,19 @@ impl PlayerView {
                                 .items_center()
                                 .justify_center()
                                 .rounded_full()
-                                .bg(if on { white() } else { hsla(0., 0., 1., 0.15) })
-                                .text_color(if on { black() } else { white() })
+                                .bg(if on { p.accent } else { p.surface_3 })
+                                .text_color(if on { white() } else { p.text_primary })
                                 .text_size(px(12.5))
                                 .font_weight(if on { FontWeight::BOLD } else { FontWeight::MEDIUM })
                                 .cursor_pointer()
                                 .child(chip_label(s))
                                 .on_click(cx.listener(move |t, _, _, cx| t.player.update(cx, |p, cx| { p.set_speed(s); cx.notify() }))),
                         )
-                        .when(s == 1.0, |d| d.child(div().text_size(px(11.)).text_color(hsla(0., 0., 1., 0.8)).child(translate("Normal"))))
+                        .when(s == 1.0, |d| d.child(div().text_size(px(11.)).text_color(p.text_secondary).child(translate("Normal"))))
                 }));
                 panel = panel
                     .child(header("Playback speed", Menu::Main, cx))
-                    .child(div().pt_4().text_center().text_size(px(18.)).font_weight(FontWeight::BOLD).text_color(white()).child(format!("{cur:.2}x")))
+                    .child(div().pt_4().text_center().text_size(px(18.)).font_weight(FontWeight::BOLD).text_color(p.text_primary).child(format!("{cur:.2}x")))
                     .child(
                         div()
                             .flex()
@@ -4096,14 +4129,14 @@ impl PlayerView {
                 let align_frac = caption_align_frac(&align_key);
                 let align_name = crate::player::controller::CAPTION_ALIGNS.iter().find(|(k, _)| *k == align_key).map(|(_, l)| *l).unwrap_or("Center");
                 let align_bounds = self.align_bounds.clone();
-                let tick = |at: f32| div().absolute().top(px(-1.)).left(relative(at)).ml(px(-3.)).size(px(6.)).rounded_full().bg(hsla(0., 0., 1., 0.55));
+                let tick = |at: f32| div().absolute().top(px(-1.)).left(relative(at)).ml(px(-3.)).size(px(6.)).rounded_full().bg(p.text_muted);
                 let align_row = div()
                     .flex()
                     .items_center()
                     .gap_3()
                     .px_4()
                     .h_12()
-                    .child(div().flex_none().w(px(18.)).h(px(10.)).flex().items_center().justify_start().child(div().w(px(10.)).h(px(3.)).rounded_full().bg(white())))
+                    .child(div().flex_none().w(px(18.)).h(px(10.)).flex().items_center().justify_start().child(div().w(px(10.)).h(px(3.)).rounded_full().bg(p.text_primary)))
                     .child(
                         div()
                             .id("cap-align-slider")
@@ -4118,11 +4151,11 @@ impl PlayerView {
                                     .w_full()
                                     .h(px(4.))
                                     .rounded_full()
-                                    .bg(hsla(0., 0., 1., 0.3))
+                                    .bg(p.border_strong)
                                     .child(tick(0.0))
                                     .child(tick(0.5))
                                     .child(tick(1.0))
-                                    .child(div().absolute().top(px(-4.)).left(relative(align_frac)).ml(px(-6.)).size(px(12.)).rounded_full().bg(white())),
+                                    .child(div().absolute().top(px(-4.)).left(relative(align_frac)).ml(px(-6.)).size(px(12.)).rounded_full().bg(p.accent)),
                             )
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -4135,8 +4168,8 @@ impl PlayerView {
                                 }),
                             ),
                     )
-                    .child(div().flex_none().w(px(18.)).h(px(10.)).flex().items_center().justify_end().child(div().w(px(10.)).h(px(3.)).rounded_full().bg(white())))
-                    .child(div().flex_none().w_16().text_right().text_sm().text_color(hsla(0., 0., 1., 0.7)).child(translate(align_name).to_string()));
+                    .child(div().flex_none().w(px(18.)).h(px(10.)).flex().items_center().justify_end().child(div().w(px(10.)).h(px(3.)).rounded_full().bg(p.text_primary)))
+                    .child(div().flex_none().w_16().text_right().text_sm().text_color(p.text_secondary).child(translate(align_name).to_string()));
                 let size = self.drag_cap.unwrap_or_else(|| store::settings_snapshot().caption_size);
                 let frac = caption_size_frac(size);
                 let bounds = self.cap_bounds.clone();
@@ -4147,7 +4180,7 @@ impl PlayerView {
                         .gap_3()
                         .px_4()
                         .h_12()
-                        .child(div().flex_none().w(px(18.)).flex().items_center().justify_center().text_xs().text_color(white()).child("A"))
+                        .child(div().flex_none().w(px(18.)).flex().items_center().justify_center().text_xs().text_color(p.text_primary).child("A"))
                         .child(
                             div()
                                 .id("cap-size-slider")
@@ -4162,9 +4195,9 @@ impl PlayerView {
                                         .w_full()
                                         .h(px(4.))
                                         .rounded_full()
-                                        .bg(hsla(0., 0., 1., 0.3))
-                                        .child(div().h_full().rounded_full().w(relative(frac)).bg(white()))
-                                        .child(div().absolute().top(px(-4.)).left(relative(frac)).ml(px(-6.)).size(px(12.)).rounded_full().bg(white())),
+                                        .bg(p.border_strong)
+                                        .child(div().h_full().rounded_full().w(relative(frac)).bg(p.accent))
+                                        .child(div().absolute().top(px(-4.)).left(relative(frac)).ml(px(-6.)).size(px(12.)).rounded_full().bg(p.accent)),
                                 )
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -4177,8 +4210,8 @@ impl PlayerView {
                                     }),
                                 ),
                         )
-                        .child(div().flex_none().w(px(18.)).flex().items_center().justify_center().text_xl().text_color(white()).child("A"))
-                        .child(div().flex_none().w_16().text_right().text_sm().text_color(hsla(0., 0., 1., 0.7)).child(format!("{}%", caption_size_percent(size)))),
+                        .child(div().flex_none().w(px(18.)).flex().items_center().justify_center().text_xl().text_color(p.text_primary).child("A"))
+                        .child(div().flex_none().w_16().text_right().text_sm().text_color(p.text_secondary).child(format!("{}%", caption_size_percent(size)))),
                 )
                 .child(align_row);
             }
@@ -4252,7 +4285,7 @@ impl PlayerView {
                     [only] => captions[*only].name.clone(),
                     many => tf!("{0} selected", many.len()),
                 };
-                let accent = pal(cx).accent;
+                let accent = p.accent;
                 panel = panel
                     .child(
                         div()
@@ -4262,11 +4295,11 @@ impl PlayerView {
                             .px_4()
                             .h_10()
                             .border_b_1()
-                            .border_color(hsla(0., 0., 1., 0.2))
+                            .border_color(p.border_subtle)
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(white())
-                            .child(icon("download").size_4().text_color(white()))
+                            .text_color(p.text_primary)
+                            .child(icon("download").size_4().text_color(p.text_primary))
                             .child(translate("Download").to_string()),
                     )
                     .child(
@@ -4280,11 +4313,11 @@ impl PlayerView {
                             .w_full()
                             .cursor_pointer()
                             .text_sm()
-                            .text_color(white())
-                            .hover(|s| s.bg(hsla(0., 0., 1., 0.1)))
-                            .child(div().w_5().child(icon("music").size_5().text_color(white())))
+                            .text_color(p.text_primary)
+                            .hover(move |s| s.bg(p.surface_3))
+                            .child(div().w_5().child(icon("music").size_5().text_color(if dl_audio_only { accent } else { p.text_secondary })))
                             .child(div().flex_1().child(translate("Audio only").to_string()))
-                            .child(div().text_color(if dl_audio_only { accent } else { hsla(0., 0., 1., 0.7) }).font_weight(if dl_audio_only { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(translate(if dl_audio_only { "On" } else { "Off" }).to_string()))
+                            .child(div().text_color(if dl_audio_only { accent } else { p.text_secondary }).font_weight(if dl_audio_only { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(translate(if dl_audio_only { "On" } else { "Off" }).to_string()))
                             .on_click(cx.listener(|t, _, _, cx| {
                                 t.dl.audio_only = !t.dl.audio_only;
                                 cx.notify();
@@ -4337,7 +4370,7 @@ impl PlayerView {
                                     .gap_2()
                                     .h_9()
                                     .w_full()
-                                    .rounded_lg()
+                                    .rounded(p.metrics.radius_control)
                                     .bg(accent)
                                     .hover(|s| s.opacity(0.9))
                                     .cursor_pointer()
@@ -4396,7 +4429,7 @@ impl PlayerView {
                             })),
                     );
                 }
-                panel = panel.child(div().my_1().h(px(1.)).bg(hsla(0., 0., 1., 0.15)));
+                panel = panel.child(div().my_1().h(px(1.)).bg(p.border_subtle));
                 for &(code, label) in &[
                     ("mp4", "MP4 (H.264 + AAC, 1080p)"),
                     ("mp4-720", "MP4 (H.264 + AAC, 720p)"),

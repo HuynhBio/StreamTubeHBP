@@ -409,13 +409,13 @@ impl LibraryPage {
 }
 
 impl Render for LibraryPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if crate::incognito::active() {
             return incognito_state("Playlists and history are hidden while Incognito is on.", cx).into_any_element();
         }
         let p = pal(cx);
         let width = content_width(cx);
-        let (_, w) = grid_columns(width, 260.0, window.rem_size());
+        let (_, w) = grid_columns(width, 260.0, cx);
         let pls = store::playlists();
         let mut cards: Vec<AnyElement> = pls
             .iter()
@@ -470,7 +470,8 @@ impl Render for LibraryPage {
         );
         let saved = store::saved_playlists();
         let history: Vec<_> = store::history_list("", 12).into_iter().map(|h| h.video).collect();
-        let (_, hw) = grid_columns(width, 220.0, window.rem_size());
+        let (_, hw) = grid_columns(width, 220.0, cx);
+        let col_gap = grid_gap(cx);
         page_scroll("lib-scroll", &self.scroll).child(
             div()
                 .flex()
@@ -493,18 +494,18 @@ impl Render for LibraryPage {
                                     .child(section_title(translate("History"), cx))
                                     .child(pill("lib-hist", None, "View all", cx).on_click(|_, window, cx| navigate(Route::History, window, cx))),
                             )
-                            .child(div().flex().gap_4().overflow_hidden().children(history.iter().take(6).map(|v| video_card(v, hw, true, cx)))),
+                            .child(div().flex().gap(col_gap).overflow_hidden().children(history.iter().take(6).map(|v| video_card(v, hw, true, cx)))),
                     )
                 })
                 .when_some(self.yt.as_ref().map(|l| match l {
                     Load::Loading => spinner(cx).into_any_element(),
                     Load::Error(e) => div().text_sm().text_color(p.text2).child(tf!("Could not load your YouTube playlists: {0}", e)).into_any_element(),
                     Load::Ready(l) if l.is_empty() => div().text_sm().text_color(p.text2).child(translate("No playlists on your account yet")).into_any_element(),
-                    Load::Ready(l) => grid(l.iter().map(|pl| playlist_card(pl, w, cx)).collect(), width).into_any_element(),
+                    Load::Ready(l) => grid(l.iter().map(|pl| playlist_card(pl, w, cx)).collect(), width, cx).into_any_element(),
                 }), |d, body| {
                     d.child(div().flex().flex_col().gap_4().child(section_title(translate("Your YouTube playlists"), cx)).child(body))
                 })
-                .child(div().flex().flex_col().gap_4().child(section_title(translate("On this computer"), cx)).child(grid(cards, width)))
+                .child(div().flex().flex_col().gap_4().child(section_title(translate("On this computer"), cx)).child(grid(cards, width, cx)))
                 .when(!saved.is_empty(), |d| {
                     d.child(
                         div()
@@ -512,7 +513,7 @@ impl Render for LibraryPage {
                             .flex_col()
                             .gap_4()
                             .child(section_title(translate("Saved playlists"), cx))
-                            .child(grid(saved.iter().map(|pl| playlist_card(pl, w, cx)).collect(), width)),
+                            .child(grid(saved.iter().map(|pl| playlist_card(pl, w, cx)).collect(), width, cx)),
                     )
                 }),
         )

@@ -53,12 +53,12 @@ impl OfflinePage {
                 .id(id)
                 .px_2p5()
                 .py_1()
-                .rounded_md()
+                .rounded(p.metrics.radius_control)
                 .cursor_pointer()
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .when(active, |d| d.bg(p.accent).text_color(white()))
-                .when(!active, |d| d.text_color(p.text2).hover(move |s| s.bg(p.hover).text_color(p.text)))
+                .when(!active, |d| d.text_color(p.text_secondary).hover(move |s| s.bg(p.surface_3).text_color(p.text_primary)))
                 .child(label)
         };
 
@@ -78,16 +78,17 @@ impl OfflinePage {
                 .min_w(px(140.))
                 .gap_1()
                 .p_3()
-                .rounded_lg()
-                .bg(p.bg)
-                .when(danger, |d| d.border_1().border_color(warn_color.opacity(0.5)))
+                .rounded(p.metrics.radius_control)
+                .bg(p.canvas)
+                .border_1()
+                .border_color(if danger { warn_color.opacity(0.5) } else { p.border_subtle })
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap_1p5()
                         .text_xs()
-                        .text_color(if danger { warn_color } else { p.text2 })
+                        .text_color(if danger { warn_color } else { p.text_secondary })
                         .when_some(dot, |d, c| d.child(div().size_2p5().rounded_full().bg(c)))
                         .child(t(label).to_string()),
                 )
@@ -95,7 +96,7 @@ impl OfflinePage {
                     div()
                         .text_base()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if danger { warn_color } else { p.text })
+                        .text_color(if danger { warn_color } else { p.text_primary })
                         .child(value),
                 )
         };
@@ -112,7 +113,7 @@ impl OfflinePage {
         let visual: AnyElement = if self.chart_pie {
             let center_text = fmt_val(stats.offline_bytes);
             let center_sub = t("Offline").to_string();
-            let hole_bg = p.surface;
+            let hole_bg = p.surface_2;
             div()
                 .flex()
                 .items_center()
@@ -131,8 +132,8 @@ impl OfflinePage {
                                 .flex_col()
                                 .items_center()
                                 .justify_center()
-                                .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(p.text).child(center_text))
-                                .child(div().text_size(px(10.)).text_color(p.text2).child(center_sub)),
+                                .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(p.text_primary).child(center_text))
+                                .child(div().text_size(px(10.)).text_color(p.text_secondary).child(center_sub)),
                         ),
                 )
                 .child(div().flex_1().min_w_0().child(tiles))
@@ -146,7 +147,7 @@ impl OfflinePage {
                     div()
                         .flex()
                         .w_full()
-                        .h(px(14.))
+                        .h(px(12.))
                         .rounded_full()
                         .overflow_hidden()
                         .bg(free_color)
@@ -162,10 +163,10 @@ impl OfflinePage {
             .flex_col()
             .gap_3()
             .p_4()
-            .rounded_xl()
-            .bg(p.surface)
+            .rounded(p.metrics.radius_card)
+            .bg(p.surface_2)
             .border_1()
-            .border_color(p.border)
+            .border_color(p.border_subtle)
             .child(
                 div()
                     .flex()
@@ -187,14 +188,14 @@ impl OfflinePage {
                                     .gap_2()
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.text)
+                                    .text_color(p.text_primary)
                                     .child(icon("database").size_4().text_color(p.accent))
                                     .child(t("Storage management")),
                             )
                             .child(
                                 selectable_text("off-dir-info", format!("{dir_str} · {quality_label}"))
                                     .text_xs()
-                                    .text_color(p.text2)
+                                    .text_color(p.text_secondary)
                                     .truncate(),
                             ),
                     )
@@ -209,10 +210,10 @@ impl OfflinePage {
                                     .items_center()
                                     .gap_0p5()
                                     .p_0p5()
-                                    .rounded_lg()
-                                    .bg(p.bg)
+                                    .rounded(p.metrics.radius_control)
+                                    .bg(p.canvas)
                                     .border_1()
-                                    .border_color(p.border)
+                                    .border_color(p.border_subtle)
                                     .child(seg_btn("off-unit-gb", "GB".into(), !self.unit_percent).on_click(cx.listener(|this, _, _, cx| {
                                         this.unit_percent = false;
                                         cx.notify();
@@ -228,10 +229,10 @@ impl OfflinePage {
                                     .items_center()
                                     .gap_0p5()
                                     .p_0p5()
-                                    .rounded_lg()
-                                    .bg(p.bg)
+                                    .rounded(p.metrics.radius_control)
+                                    .bg(p.canvas)
                                     .border_1()
-                                    .border_color(p.border)
+                                    .border_color(p.border_subtle)
                                     .child(seg_btn("off-chart-bar", t("Bar chart").into(), !self.chart_pie).on_click(cx.listener(|this, _, _, cx| {
                                         this.chart_pie = false;
                                         cx.notify();
@@ -482,8 +483,10 @@ impl Render for OfflinePage {
                         .items_center()
                         .gap_4()
                         .p_3()
-                        .rounded_xl()
-                        .bg(p.surface)
+                        .rounded(p.metrics.radius_card)
+                        .bg(p.surface_2)
+                        .border_1()
+                        .border_color(p.border_subtle)
                         .child(
                             div()
                                 .id(SharedString::from(format!("offt-{id}")))

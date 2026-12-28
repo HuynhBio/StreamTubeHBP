@@ -473,7 +473,15 @@ fn after_change(id: &str, window: &mut Window, cx: &mut App) {
 
 fn card(cx: &App) -> Div {
     let p = pal(cx);
-    div().flex().flex_col().rounded_xl().bg(p.surface).px_5().py_2()
+    div()
+        .flex()
+        .flex_col()
+        .rounded(p.metrics.radius_card)
+        .bg(p.surface_2)
+        .border_1()
+        .border_color(p.border_subtle)
+        .px_5()
+        .py_2()
 }
 
 /// Builds a titled sub-group card that automatically hides itself when a
@@ -495,7 +503,7 @@ fn group(title: &str, build: impl FnOnce(Div, &mut Context<SettingsPage>) -> Div
                 div()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text2)
+                    .text_color(p.text_secondary)
                     .px_1()
                     .child(t(title).to_uppercase()),
             )
@@ -573,7 +581,7 @@ fn shortcut_row(title: &str, key_hint: &str, control: impl IntoElement, cx: &App
         .min_w_0()
         .py_3()
         .border_b_1()
-        .border_color(p.border)
+        .border_color(p.border_subtle)
         .child(
             div()
                 .flex()
@@ -581,7 +589,7 @@ fn shortcut_row(title: &str, key_hint: &str, control: impl IntoElement, cx: &App
                 .flex_1()
                 .min_w(px(240.))
                 .gap_0p5()
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text).child(translated.to_string())),
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text_primary).child(translated.to_string())),
         )
         .child(div().flex_none().child(control))
 }
@@ -625,7 +633,7 @@ fn row_text(title: &str, desc: &str, control: impl IntoElement, cx: &App) -> Div
         .min_w_0()
         .py_3()
         .border_b_1()
-        .border_color(p.border)
+        .border_color(p.border_subtle)
         .child(
             div()
                 .flex()
@@ -635,8 +643,8 @@ fn row_text(title: &str, desc: &str, control: impl IntoElement, cx: &App) -> Div
                 // but never narrower than this
                 .min_w(px(240.))
                 .gap_0p5()
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text).child(title.to_string()))
-                .when(!desc.is_empty(), |d| d.child(div().text_xs().text_color(p.text2).child(desc.to_string()))),
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text_primary).child(title.to_string()))
+                .when(!desc.is_empty(), |d| d.child(div().text_xs().text_color(p.text_secondary).child(desc.to_string()))),
         )
         .child(div().flex_none().child(control))
 }
@@ -656,14 +664,14 @@ fn stacked_row(title: &str, desc: &str, control: impl IntoElement, cx: &App) -> 
         .gap_2()
         .py_3()
         .border_b_1()
-        .border_color(p.border)
+        .border_color(p.border_subtle)
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap_0p5()
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text).child(title.to_string()))
-                .when(!desc.is_empty(), |d| d.child(div().text_xs().text_color(p.text2).child(desc.to_string()))),
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text_primary).child(title.to_string()))
+                .when(!desc.is_empty(), |d| d.child(div().text_xs().text_color(p.text_secondary).child(desc.to_string()))),
         )
         .child(div().w_full().min_w_0().child(control))
 }
@@ -715,6 +723,47 @@ fn segmented<T: PartialEq + Clone + 'static>(id: &'static str, options: &[(T, &s
         );
     }
     d
+}
+
+/// Direct 5-preset UI style selector (`Obsidian`, `Cinema`, `Bento`, `Tiling`, `Editorial`).
+fn ui_style_selector(cur: store::UiStyle, cx: &App) -> Div {
+    let p = pal(cx);
+    let mut bar = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .p(px(3.))
+        .rounded(p.metrics.radius_control)
+        .bg(p.canvas)
+        .border_1()
+        .border_color(p.border_subtle);
+    for (i, &style) in store::UiStyle::ALL.iter().enumerate() {
+        let active = style == cur;
+        bar = bar.child(
+            div()
+                .id(SharedString::from(format!("ui-style-{i}")))
+                .px_3()
+                .min_h(rems(1.75))
+                .py_1()
+                .flex()
+                .items_center()
+                .rounded(p.metrics.radius_control)
+                .cursor_pointer()
+                .text_sm()
+                .when(active, |d| d.bg(p.accent).text_color(white()).font_weight(FontWeight::SEMIBOLD))
+                .when(!active, |d| {
+                    d.text_color(p.text_secondary)
+                        .hover(move |s| s.bg(p.surface_3).text_color(p.text_primary))
+                })
+                .child(style.label())
+                .on_click(move |_, window, cx| {
+                    store::update_settings(|s| s.ui_style = style);
+                    after_change("ui-style", window, cx);
+                }),
+        );
+    }
+    bar
 }
 
 fn accent_swatches(cur: u32, cx: &App) -> Div {
@@ -892,10 +941,10 @@ impl SettingsPage {
         let body = div()
             .relative()
             .w(px(scaled_w))
-            .rounded_lg()
-            .bg(p.surface2)
+            .rounded(p.metrics.radius_control)
+            .bg(p.surface_overlay)
             .border_1()
-            .border_color(p.border)
+            .border_color(p.border_strong)
             .shadow_xl()
             .overflow_hidden()
             .occlude()
@@ -1346,6 +1395,12 @@ impl SettingsPage {
             "Appearance & layout",
             |c, cx| {
                 c.child(row(
+                    "UI style",
+                    "Layout density, surfaces, and visual character",
+                    ui_style_selector(s.ui_style, cx),
+                    cx,
+                ))
+                .child(row(
                     "Theme",
                     "",
                     self.choice("theme", &[("dark".to_string(), "Dark"), ("light".to_string(), "Light"), ("system".to_string(), "System")], s.theme.clone(), |s, v| s.theme = v, cx),
@@ -2872,39 +2927,68 @@ impl Render for SettingsPage {
         let p = pal(cx);
         let query = settings_search_text(self.search.read(cx).value().trim());
         QUERY.with(|q| *q.borrow_mut() = query.clone());
-        let mut nav = div().flex().flex_col().gap_1().w(rems(15.)).flex_none().child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .mb_3()
-                .px_3()
-                .h_9()
-                .rounded_full()
-                .border_1()
-                .border_color(p.border)
-                .bg(p.bg)
-                .child(icon("search").size_4().flex_none().text_color(p.text2))
-                .child(div().flex_1().min_w_0().overflow_hidden().child(Input::new(&self.search).appearance(false).cleanable(true))),
-        );
+        let mut nav = div()
+            .id("settings-nav")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w(rems(15.))
+            .h_full()
+            .flex_none()
+            .pt_6()
+            .pb_6()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .mb_3()
+                    .px_3()
+                    .h_9()
+                    .rounded(p.metrics.radius_control)
+                    .border_1()
+                    .border_color(p.border_subtle)
+                    .bg(p.surface_2)
+                    .child(icon("search").size_4().flex_none().text_color(p.text_muted))
+                    .child(div().flex_1().min_w_0().overflow_hidden().child(Input::new(&self.search).appearance(false).cleanable(true))),
+            );
         for (sec, name, ic) in SECTIONS {
             let active = *sec == self.section;
             let sec = *sec;
             nav = nav.child(
                 div()
                     .id(SharedString::from(format!("sec-{name}")))
+                    .relative()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap_3()
                     .px_3()
                     .h_10()
-                    .rounded_lg()
+                    .rounded(p.metrics.radius_control)
                     .cursor_pointer()
                     .text_sm()
-                    .text_color(p.text)
-                    .when(active, |d| d.bg(p.chip).font_weight(FontWeight::SEMIBOLD))
-                    .hover(move |s| s.bg(p.hover))
-                    .child(icon(ic).size_5().flex_none().text_color(if active { p.accent } else { p.text }))
+                    .text_color(if active { p.text_primary } else { p.text_secondary })
+                    .when(active, |d| {
+                        d.bg(p.accent_soft)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top_0()
+                                    .bottom_0()
+                                    .my_auto()
+                                    .w(px(3.))
+                                    .h(rems(1.125))
+                                    .rounded_r_full()
+                                    .bg(p.accent),
+                            )
+                    })
+                    .hover(move |s| s.bg(if active { p.accent_soft } else { p.surface_3 }))
+                    .child(icon(ic).size_5().flex_none().text_color(if active { p.accent } else { p.text_secondary }))
                     .child(div().flex_1().min_w_0().truncate().child(t(name).to_string()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.section = sec;
@@ -2941,13 +3025,13 @@ impl Render for SettingsPage {
                             .flex()
                             .flex_col()
                             .gap_3()
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(t(name).to_string()))
+                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text_primary).child(t(name).to_string()))
                             .child(section),
                     );
                 }
             }
             if !any {
-                all = all.child(div().text_sm().text_color(p.text2).child(t("No settings match your search")));
+                all = all.child(div().text_sm().text_color(p.text_secondary).child(t("No settings match your search")));
             }
             QUERY.with(|q| q.borrow_mut().clear());
             let dd_overlay = self.dd_overlay.borrow_mut().take();
@@ -2962,10 +3046,28 @@ impl Render for SettingsPage {
                 }))
                 .on_key_down(cx.listener(Self::on_shortcut_key))
                 .child(
-                    page_scroll("settings-scroll", &self.scroll).child(
-                        div().flex().justify_center().gap_8().px_6().pt_6().pb_24().child(nav).child(
-                            div().flex().flex_col().gap_4().flex_1().max_w(px(860.)).min_w_0().child(section_title(tf!("Results for “{0}”", query), cx).text_2xl()).child(all),
-                        ),
+                    div().size_full().flex().justify_center().px_6().child(
+                        div()
+                            .w_full()
+                            .max_w(px(1132.))
+                            .h_full()
+                            .flex()
+                            .gap_8()
+                            .child(nav)
+                            .child(
+                                div().flex_1().min_w_0().h_full().child(
+                                    page_scroll("settings-scroll", &self.scroll).child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_4()
+                                            .pt_6()
+                                            .pb_24()
+                                            .child(section_title(tf!("Results for “{0}”", query), cx).text_2xl())
+                                            .child(all),
+                                    ),
+                                ),
+                            ),
                     ),
                 )
                 .children(dd_overlay);
@@ -2982,17 +3084,28 @@ impl Render for SettingsPage {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_shortcut_key))
             .child(
-                page_scroll("settings-scroll", &self.scroll).child(
-                    div().flex().justify_center().gap_8().px_6().pt_6().pb_24().child(nav).child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_4()
-                            .flex_1().max_w(px(860.))
-                            .min_w_0()
-                            .child(section_title(title, cx).text_2xl())
-                            .child(content),
-                    ),
+                div().size_full().flex().justify_center().px_6().child(
+                    div()
+                        .w_full()
+                        .max_w(px(1132.))
+                        .h_full()
+                        .flex()
+                        .gap_8()
+                        .child(nav)
+                        .child(
+                            div().flex_1().min_w_0().h_full().child(
+                                page_scroll("settings-scroll", &self.scroll).child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_4()
+                                        .pt_6()
+                                        .pb_24()
+                                        .child(section_title(title, cx).text_2xl())
+                                        .child(content),
+                                ),
+                            ),
+                        ),
                 ),
             )
             .children(dd_overlay)
