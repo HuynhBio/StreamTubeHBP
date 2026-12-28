@@ -80,7 +80,7 @@ impl UiStyle {
     }
 }
 
-pub const BG_OPACITY_MIN: f32 = 0.45;
+pub const BG_OPACITY_MIN: f32 = 0.0;
 pub const BG_OPACITY_MAX: f32 = 1.0;
 
 pub fn clamp_bg_opacity(v: f32) -> f32 {

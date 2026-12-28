@@ -325,15 +325,21 @@ impl Pal {
             ),
         };
 
-        let (shell_bg, canvas, surface_1, surface_2, surface_3) = if bg_opacity < 0.999 {
+        let (shell_a, s1_a, s2_a, s3_a) = if bg_opacity < 0.999 {
             let shell_a = if style == UiStyle::Bento {
-                (bg_opacity * 0.58).clamp(0.18, 0.95)
+                (bg_opacity * 0.6).clamp(0.0, 1.0)
             } else {
                 bg_opacity
             };
-            let s1_a = (bg_opacity + 0.06).min(1.0);
-            let s2_a = (bg_opacity + 0.14).min(1.0);
-            let s3_a = (bg_opacity + 0.22).min(1.0);
+            let s1_a = bg_opacity;
+            let s2_a = if bg_opacity <= 0.005 { 0.0 } else { (bg_opacity * 1.12).min(1.0) };
+            let s3_a = if bg_opacity <= 0.005 { 0.10 } else { (bg_opacity * 1.22).clamp(0.10, 1.0) };
+            (shell_a, s1_a, s2_a, s3_a)
+        } else {
+            (1.0, 1.0, 1.0, 1.0)
+        };
+
+        let (shell_bg, canvas, surface_1, surface_2, surface_3) = if bg_opacity < 0.999 {
             (
                 shell_bg.opacity(shell_a),
                 canvas.opacity(bg_opacity),
@@ -376,15 +382,6 @@ impl Pal {
             text_secondary,
             text_muted,
         );
-
-        let shell_a = if style == UiStyle::Bento {
-            (bg_opacity * 0.58).clamp(0.18, 0.95)
-        } else {
-            bg_opacity
-        };
-        let s1_a = (bg_opacity + 0.06).min(1.0);
-        let s2_a = (bg_opacity + 0.14).min(1.0);
-        let s3_a = (bg_opacity + 0.22).min(1.0);
 
         if let Some(ct) = custom {
             let apply_surface = |slot: Option<&str>, dst: &mut Hsla, opacity_scale: f32| {
@@ -530,6 +527,57 @@ pub fn window_background_for_opacity(opacity: f32) -> WindowBackgroundAppearance
     }
 }
 
+/// Removes the native 1px DWM window border on Windows 11 (`DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE`).
+#[cfg(windows)]
+fn hide_window_border(window: &Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            attribute: u32,
+            pv_attribute: *const std::ffi::c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
+    if let Ok(h) = HasWindowHandle::window_handle(window)
+        && let RawWindowHandle::Win32(w) = h.as_raw()
+    {
+        let color = DWMWA_COLOR_NONE;
+        // SAFETY: valid live HWND owned by this process; DWM ignores unsupported attributes on Windows 10.
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                w.hwnd.get(),
+                DWMWA_BORDER_COLOR,
+                &color as *const u32 as *const std::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn hide_window_border(_window: &Window) {}
+
+/// Synchronizes `gpui-component`'s theme with [`Pal`]: clears `Root`'s background and
+/// client `window_border` so our own translucent surfaces compose directly over the desktop.
+fn sync_kit_theme(p: Pal, rem: Option<Pixels>, cx: &mut App) {
+    gpui_kit::component::Theme::update(cx, |t| {
+        t.background = gpui_kit::transparent_black();
+        t.window_border = gpui_kit::transparent_black();
+        t.popover = p.surface_overlay;
+        t.popover_foreground = p.text_primary;
+        t.caret = p.accent;
+        t.ring = p.accent;
+        t.selection = p.accent.opacity(0.35);
+        if let Some(rem) = rem {
+            t.font_size = rem;
+        }
+    });
+}
+
 /// Applies a live background-opacity preview without touching disk settings (used while dragging the slider).
 pub fn preview_background_opacity(opacity: f32, window: &mut Window, cx: &mut App) {
     let s = crate::store::settings_snapshot();
@@ -542,8 +590,10 @@ pub fn preview_background_opacity(opacity: f32, window: &mut Window, cx: &mut Ap
     let opacity = crate::store::clamp_bg_opacity(opacity);
     let p = Pal::with_custom(s.ui_style, dark, s.accent, opacity, custom);
     cx.set_global(p);
+    sync_kit_theme(p, None, cx);
     let bg_app = window_background_for_opacity(opacity);
     window.set_background_appearance(bg_app);
+    hide_window_border(window);
     cx.refresh_windows();
 }
 
@@ -553,11 +603,7 @@ pub fn preview_custom_theme(custom: &crate::theme::CustomTheme, cx: &mut App) {
     let bg_opacity = crate::store::clamp_bg_opacity(s.background_opacity);
     let p = Pal::with_custom(s.ui_style, custom.dark, s.accent, bg_opacity, Some(custom));
     cx.set_global(p);
-    gpui_kit::component::Theme::update(cx, |t| {
-        t.caret = p.accent;
-        t.ring = p.accent;
-        t.selection = p.accent.opacity(0.35);
-    });
+    sync_kit_theme(p, None, cx);
     cx.refresh_windows();
 }
 
@@ -575,9 +621,9 @@ pub fn apply_theme(window: Option<&mut Window>, cx: &mut App) {
     let bg_app = window_background_for_opacity(bg_opacity);
     let current_handle = window.as_ref().map(|w| w.window_handle());
     let rem = rem_size_for_scale(s.ui_scale);
-    let window = window;
     if let Some(w) = window {
         w.set_background_appearance(bg_app);
+        hide_window_border(w);
         gpui_kit::component::Theme::change(
             if dark { gpui_kit::component::ThemeMode::Dark } else { gpui_kit::component::ThemeMode::Light },
             Some(w),
@@ -598,17 +644,13 @@ pub fn apply_theme(window: Option<&mut Window>, cx: &mut App) {
             }
             let _ = handle.update(cx, |_, win, _| {
                 win.set_background_appearance(bg_app);
+                hide_window_border(win);
             });
         }
     });
-    // text cursor, focus rings and selections follow the accent color; font_size follows
-    // ui_scale so gpui-component's Root::render keeps rem_size steady on cached frames (#337)
-    gpui_kit::component::Theme::update(cx, |t| {
-        t.caret = p.accent;
-        t.ring = p.accent;
-        t.selection = p.accent.opacity(0.35);
-        t.font_size = rem;
-    });
+    // Keep Root's background & window_border transparent, sync popover/accent colors,
+    // and set font_size so gpui-component's Root::render keeps rem_size steady on cached frames (#337).
+    sync_kit_theme(p, Some(rem), cx);
 }
 
 // ───────────────────────── icons ─────────────────────────
@@ -1216,8 +1258,16 @@ mod tests {
 
                     let tp = Pal::new(style, dark, accent, 0.75);
                     assert!((tp.canvas.a - 0.75).abs() < 1e-5);
-                    assert!(tp.surface_1.a > tp.canvas.a);
+                    assert!((tp.surface_1.a - 0.75).abs() < 1e-5);
+                    assert!(tp.surface_2.a > tp.canvas.a);
                     assert!(tp.surface_overlay.a >= 0.95);
+
+                    let full_t = Pal::new(style, dark, accent, 0.0);
+                    assert!(full_t.shell_bg.a.abs() < 1e-5);
+                    assert!(full_t.canvas.a.abs() < 1e-5);
+                    assert!(full_t.surface_1.a.abs() < 1e-5);
+                    assert!(full_t.surface_2.a.abs() < 1e-5);
+                    assert!(full_t.surface_overlay.a >= 0.95);
                 }
             }
         }

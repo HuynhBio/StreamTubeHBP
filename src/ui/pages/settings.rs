@@ -755,7 +755,8 @@ fn segmented<T: PartialEq + Clone + 'static>(id: &'static str, options: &[(T, &s
 }
 
 /// Direct 5-preset UI style selector (`Obsidian`, `Cinema`, `Bento`, `Tiling`, `Editorial`).
-fn ui_style_selector(cur: store::UiStyle, cx: &App) -> Div {
+/// Also updates the active custom theme's `ui_style` so each saved theme remembers its layout style.
+fn ui_style_selector(id_prefix: &'static str, cur: store::UiStyle, cx: &App) -> Div {
     let p = pal(cx);
     let mut bar = div()
         .flex()
@@ -771,7 +772,7 @@ fn ui_style_selector(cur: store::UiStyle, cx: &App) -> Div {
         let active = style == cur;
         bar = bar.child(
             div()
-                .id(SharedString::from(format!("ui-style-{i}")))
+                .id(SharedString::from(format!("{id_prefix}-{i}")))
                 .px_3()
                 .min_h(rems(1.75))
                 .py_1()
@@ -787,7 +788,12 @@ fn ui_style_selector(cur: store::UiStyle, cx: &App) -> Div {
                 })
                 .child(style.label())
                 .on_click(move |_, window, cx| {
-                    store::update_settings(|s| s.ui_style = style);
+                    store::update_settings(|s| {
+                        s.ui_style = style;
+                        if let Some(ct) = s.active_custom_theme_mut() {
+                            ct.ui_style = Some(style);
+                        }
+                    });
                     after_change("ui-style", window, cx);
                 }),
         );
@@ -983,7 +989,12 @@ impl SettingsPage {
     fn finish_bg_opacity_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(val) = self.bg_opacity_drag.take() {
             let val = store::clamp_bg_opacity(val);
-            store::update_settings(|s| s.background_opacity = val);
+            store::update_settings(|s| {
+                s.background_opacity = val;
+                if let Some(ct) = s.active_custom_theme_mut() {
+                    ct.background_opacity = Some(val);
+                }
+            });
             after_change("bg-opacity", window, cx);
             cx.notify();
         }
@@ -1154,6 +1165,18 @@ impl SettingsPage {
                                     .child(div().size(px(8.)).rounded_full().bg(dot_acc)),
                             )
                             .child(ct.name.clone())
+                            .when_some(style_opt, |d, st| {
+                                d.child(
+                                    div()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(p.metrics.radius_control)
+                                        .bg(p.surface_3)
+                                        .text_size(rems(0.625))
+                                        .text_color(p.text_muted)
+                                        .child(st.label()),
+                                )
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let tid2 = tid.clone();
                                 store::update_settings(|s| {
@@ -1176,14 +1199,21 @@ impl SettingsPage {
                 }
 
                 // 2. Action buttons: New / Import / Export / Duplicate / Rename / Reset / Delete
-                let export_theme_snap = active_theme.clone().unwrap_or_else(|| CustomTheme {
-                    id: crate::theme::new_theme_id(),
-                    name: format!("{} ({})", p.style.label(), if p.dark { "Dark" } else { "Light" }),
-                    dark: p.dark,
-                    ui_style: Some(p.style),
-                    background_opacity: Some(p.bg_opacity),
-                    colors: p.snapshot_colors(),
-                });
+                let export_theme_snap = match active_theme.clone() {
+                    Some(mut ct) => {
+                        ct.ui_style = Some(s.ui_style);
+                        ct.background_opacity = Some(s.background_opacity);
+                        ct
+                    }
+                    None => CustomTheme {
+                        id: crate::theme::new_theme_id(),
+                        name: format!("{} ({})", p.style.label(), if p.dark { "Dark" } else { "Light" }),
+                        dark: p.dark,
+                        ui_style: Some(p.style),
+                        background_opacity: Some(p.bg_opacity),
+                        colors: p.snapshot_colors(),
+                    },
+                };
                 let mut actions = div()
                     .flex()
                     .flex_wrap()
@@ -1711,10 +1741,29 @@ impl SettingsPage {
                         )
                 });
 
+                let active_style = active_theme
+                    .as_ref()
+                    .and_then(|ct| ct.ui_style)
+                    .unwrap_or(s.ui_style);
+                let style_row = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2p5()
+                    .pt_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text_secondary)
+                            .child(t("UI style").to_string()),
+                    )
+                    .child(ui_style_selector("ct-ui-style", active_style, cx));
+
                 c.child(stacked_row(
                     "Theme presets",
                     "Create, switch, import, or export custom themes as JSON",
-                    div().flex().flex_col().gap_2p5().child(library).child(actions),
+                    div().flex().flex_col().gap_2p5().child(library).child(actions).child(style_row),
                     cx,
                 ))
                 .child(stacked_row(
@@ -2253,7 +2302,7 @@ impl SettingsPage {
                 c.child(row(
                     "UI style",
                     "Layout density, surfaces, and visual character",
-                    ui_style_selector(s.ui_style, cx),
+                    ui_style_selector("ui-style", s.ui_style, cx),
                     cx,
                 ))
                 .child(row(
