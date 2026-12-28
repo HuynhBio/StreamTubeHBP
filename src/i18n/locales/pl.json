@@ -1294,5 +1294,10 @@
   "Lightness": "Lightness",
   "Opacity": "Opacity",
   "Color palette": "Color palette",
-  "Apply": "Apply"
+  "Apply": "Apply",
+  "Per layer": "Per layer",
+  "Hide layers": "Hide layers",
+  "Per-layer opacity": "Per-layer opacity",
+  "Override transparency independently for each background layer": "Override transparency independently for each background layer",
+  "Reset layers": "Reset layers"
 }

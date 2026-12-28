@@ -58,6 +58,9 @@ pub struct SettingsPage {
     cap_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     bg_opacity_drag: Option<f32>,
     bg_opacity_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    show_layer_opacity: bool,
+    layer_opacity_drag: Option<(crate::theme::OpacityLayer, f32)>,
+    layer_opacity_bounds: [std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>; 5],
     theme_slot: Option<crate::theme::ThemeSlot>,
     theme_drag: Option<(crate::theme::ThemeSlot, u8, Hsla)>,
     theme_slider_bounds: [std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>; 4],
@@ -190,6 +193,9 @@ impl SettingsPage {
             cap_bounds: std::rc::Rc::new(std::cell::Cell::new(Bounds::default())),
             bg_opacity_drag: None,
             bg_opacity_bounds: std::rc::Rc::new(std::cell::Cell::new(Bounds::default())),
+            show_layer_opacity: false,
+            layer_opacity_drag: None,
+            layer_opacity_bounds: std::array::from_fn(|_| std::rc::Rc::new(std::cell::Cell::new(Bounds::default()))),
             theme_slot: None,
             theme_drag: None,
             theme_slider_bounds: std::array::from_fn(|_| std::rc::Rc::new(std::cell::Cell::new(Bounds::default()))),
@@ -1000,6 +1006,182 @@ impl SettingsPage {
         }
     }
 
+    fn finish_layer_opacity_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((layer, val)) = self.layer_opacity_drag.take() {
+            let val = store::clamp_bg_opacity(val);
+            store::update_settings(|s| {
+                layer.set(&mut s.layer_opacity, Some(val));
+                if let Some(ct) = s.active_custom_theme_mut() {
+                    layer.set(&mut ct.layer_opacity, Some(val));
+                    // If the active custom theme stored an explicit #RRGGBBAA on this slot,
+                    // keep its RGB and let the per-layer slider own alpha cleanly.
+                    let slot = layer.slot();
+                    if let Some(hex) = slot.get(&ct.colors).map(str::to_string)
+                        && let Some((r, g, b, a)) = crate::theme::parse_hex_rgba(&hex)
+                        && a < 255
+                    {
+                        slot.set(&mut ct.colors, Some(crate::theme::format_hex_rgba(r, g, b, 255)));
+                    }
+                }
+            });
+            after_change("layer-opacity", window, cx);
+            if let Some(slot) = self.theme_slot
+                && slot == layer.slot()
+            {
+                let hex = crate::theme::hsla_to_hex(pal(cx).slot_color(slot));
+                self.theme_hex.update(cx, |i, cx| i.set_value(hex, window, cx));
+            }
+            cx.notify();
+        }
+    }
+
+    fn render_layer_opacity_panel(&self, s: &Settings, cx: &mut Context<Self>) -> AnyElement {
+        use crate::theme::OpacityLayer;
+        let p = pal(cx);
+        let layers = s.layer_opacity;
+        let drag = self.layer_opacity_drag;
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded(p.metrics.radius_control)
+            .bg(p.canvas)
+            .border_1()
+            .border_color(p.border_subtle);
+
+        for &layer in OpacityLayer::ALL {
+            let idx = layer.index();
+            let is_custom = layer.get(&layers).is_some();
+            let cur = drag
+                .filter(|(l, _)| *l == layer)
+                .map(|(_, v)| v)
+                .or_else(|| layer.get(&layers))
+                .unwrap_or_else(|| p.slot_color(layer.slot()).a)
+                .clamp(0.0, 1.0);
+            let pct = (cur * 100.0).round() as u32;
+            let bounds = self.layer_opacity_bounds[idx].clone();
+            let val_at = move |this: &Self, x: Pixels| {
+                let b = this.layer_opacity_bounds[idx].get();
+                let w: f32 = b.size.width.into();
+                let dx: f32 = (x - b.origin.x).into();
+                let raw = if w > 0.0 { (dx / w).clamp(0.0, 1.0) } else { cur };
+                (raw * 100.0).round() / 100.0
+            };
+
+            col = col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(px(148.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_xs()
+                            .font_weight(if is_custom { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                            .text_color(if is_custom { p.text_primary } else { p.text_secondary })
+                            .child(div().truncate().child(t(layer.label()).to_string()))
+                            .when(is_custom, |d| d.child(div().flex_none().size(px(5.)).rounded_full().bg(p.accent))),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("lo-sl-{}", layer.key())))
+                            .relative()
+                            .flex_1()
+                            .py_2()
+                            .cursor_pointer()
+                            .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full())
+                            .child(
+                                div()
+                                    .relative()
+                                    .w_full()
+                                    .h(px(4.))
+                                    .rounded_full()
+                                    .bg(p.border_strong)
+                                    .child(div().h_full().rounded_full().w(relative(cur)).bg(p.accent))
+                                    .child(div().absolute().top(px(-5.)).left(relative(cur)).ml(px(-7.)).size(px(14.)).rounded_full().bg(p.accent)),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                    let v = val_at(this, ev.position.x);
+                                    this.layer_opacity_drag = Some((layer, v));
+                                    let mut draft = store::settings_snapshot().layer_opacity;
+                                    layer.set(&mut draft, Some(v));
+                                    crate::ui::preview_layer_opacity(draft, window, cx);
+                                    cx.notify();
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, window, cx| {
+                                if !matches!(this.layer_opacity_drag, Some((l, _)) if l == layer) {
+                                    return;
+                                }
+                                if ev.pressed_button != Some(MouseButton::Left) {
+                                    this.finish_layer_opacity_drag(window, cx);
+                                    return;
+                                }
+                                let v = val_at(this, ev.position.x);
+                                if this.layer_opacity_drag.is_none_or(|(_, prev)| (prev - v).abs() > 0.005) {
+                                    this.layer_opacity_drag = Some((layer, v));
+                                    let mut draft = store::settings_snapshot().layer_opacity;
+                                    layer.set(&mut draft, Some(v));
+                                    crate::ui::preview_layer_opacity(draft, window, cx);
+                                    cx.notify();
+                                }
+                            }))
+                            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, window, cx| this.finish_layer_opacity_drag(window, cx)))
+                            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, window, cx| this.finish_layer_opacity_drag(window, cx))),
+                    )
+                    .child(div().w_10().flex_none().text_right().text_xs().font_weight(FontWeight::MEDIUM).text_color(p.text_primary).child(format!("{pct}%")))
+                    .child(
+                        div().w_7().flex_none().flex().justify_end().when(is_custom, |d| {
+                            d.child(
+                                icon_button(SharedString::from(format!("lo-rst-{}", layer.key())), "rotate-ccw", cx)
+                                    .size_6()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        store::update_settings(|s| {
+                                            layer.set(&mut s.layer_opacity, None);
+                                            if let Some(ct) = s.active_custom_theme_mut() {
+                                                layer.set(&mut ct.layer_opacity, None);
+                                            }
+                                        });
+                                        after_change("layer-opacity", window, cx);
+                                        if let Some(slot) = this.theme_slot
+                                            && slot == layer.slot()
+                                        {
+                                            let hex = crate::theme::hsla_to_hex(pal(cx).slot_color(slot));
+                                            this.theme_hex.update(cx, |i, cx| i.set_value(hex, window, cx));
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                    ),
+            );
+        }
+
+        if layers.any_custom() {
+            col = col.child(
+                div().flex().justify_end().pt_1().child(
+                    pill("lo-reset-all", Some("rotate-ccw"), "Reset layers", cx).on_click(cx.listener(|_, _, window, cx| {
+                        store::update_settings(|s| {
+                            s.layer_opacity = crate::theme::LayerOpacity::default();
+                            if let Some(ct) = s.active_custom_theme_mut() {
+                                ct.layer_opacity = crate::theme::LayerOpacity::default();
+                            }
+                        });
+                        after_change("layer-opacity", window, cx);
+                    })),
+                ),
+            );
+        }
+        col.into_any_element()
+    }
+
     /// Ensures a custom theme is active (auto-creating one from the current palette if Built-in is selected),
     /// updates `slot` to `hex`, and applies the theme live across all windows.
     fn commit_slot_hex(&mut self, slot: crate::theme::ThemeSlot, hex: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1018,18 +1200,32 @@ impl SettingsPage {
                     name = format!("{base_name} {idx}");
                 }
                 let id = crate::theme::new_theme_id();
+                let cur_layers = s.layer_opacity;
                 s.custom_themes.push(crate::theme::CustomTheme {
                     id: id.clone(),
                     name,
                     dark: snap_dark,
                     ui_style: Some(snap_style),
                     background_opacity: Some(snap_opacity),
+                    layer_opacity: cur_layers,
                     colors: snap_colors.clone(),
                 });
                 s.active_custom_theme = Some(id);
             }
             if let Some(ct) = s.active_custom_theme_mut() {
                 slot.set(&mut ct.colors, hex.clone());
+                if let Some(layer) = crate::theme::OpacityLayer::from_slot(slot) {
+                    let next_alpha = hex.as_deref().and_then(crate::theme::parse_hex_rgba).and_then(|(_, _, _, a)| {
+                        (a < 255).then(|| (a as f32 / 255.0 * 100.0).round() / 100.0)
+                    });
+                    if let Some(a_val) = next_alpha {
+                        layer.set(&mut ct.layer_opacity, Some(a_val));
+                        layer.set(&mut s.layer_opacity, Some(a_val));
+                    } else if hex.is_none() {
+                        layer.set(&mut ct.layer_opacity, None);
+                        layer.set(&mut s.layer_opacity, None);
+                    }
+                }
             }
         });
         after_change("custom-theme", window, cx);
@@ -1069,10 +1265,11 @@ impl SettingsPage {
             dark: p_now.dark,
             ui_style: Some(p_now.style),
             background_opacity: Some(p_now.bg_opacity),
+            layer_opacity: s.layer_opacity,
             colors: p_now.snapshot_colors(),
         });
         slot.set(&mut draft.colors, Some(hex.clone()));
-        crate::ui::preview_custom_theme(&draft, cx);
+        crate::ui::preview_custom_theme(&draft, window, cx);
         self.theme_hex_error = false;
         self.theme_hex.update(cx, |i, cx| i.set_value(hex, window, cx));
         cx.notify();
@@ -1135,6 +1332,7 @@ impl SettingsPage {
                     let tid = ct.id.clone();
                     let style_opt = ct.ui_style;
                     let op_opt = ct.background_opacity;
+                    let layers_opt = ct.layer_opacity;
                     let dot_canvas = ct.colors.canvas.as_deref().and_then(crate::theme::hex_to_hsla).unwrap_or(p.canvas);
                     let dot_s2 = ct.colors.surface_2.as_deref().and_then(crate::theme::hex_to_hsla).unwrap_or(p.surface_2);
                     let dot_acc = ct.colors.accent.as_deref().and_then(crate::theme::hex_to_hsla).unwrap_or(p.accent);
@@ -1187,6 +1385,7 @@ impl SettingsPage {
                                     if let Some(op) = op_opt {
                                         s.background_opacity = store::clamp_bg_opacity(op);
                                     }
+                                    s.layer_opacity = layers_opt.clamped();
                                 });
                                 after_change("custom-theme", window, cx);
                                 if let Some(slot) = this.theme_slot {
@@ -1203,6 +1402,7 @@ impl SettingsPage {
                     Some(mut ct) => {
                         ct.ui_style = Some(s.ui_style);
                         ct.background_opacity = Some(s.background_opacity);
+                        ct.layer_opacity = s.layer_opacity;
                         ct
                     }
                     None => CustomTheme {
@@ -1211,6 +1411,7 @@ impl SettingsPage {
                         dark: p.dark,
                         ui_style: Some(p.style),
                         background_opacity: Some(p.bg_opacity),
+                        layer_opacity: s.layer_opacity,
                         colors: p.snapshot_colors(),
                     },
                 };
@@ -1223,6 +1424,7 @@ impl SettingsPage {
                         pill("ct-new", Some("plus"), "New theme", cx).on_click(cx.listener(|_, _, window, cx| {
                             crate::ui::app::prompt_text("New custom theme", "Theme name", window, cx, |name, window, cx| {
                                 let p_cur = pal(cx);
+                                let cur_layers = store::settings_snapshot().layer_opacity;
                                 let id = crate::theme::new_theme_id();
                                 let ct = CustomTheme {
                                     id: id.clone(),
@@ -1230,6 +1432,7 @@ impl SettingsPage {
                                     dark: p_cur.dark,
                                     ui_style: Some(p_cur.style),
                                     background_opacity: Some(p_cur.bg_opacity),
+                                    layer_opacity: cur_layers,
                                     colors: p_cur.snapshot_colors(),
                                 };
                                 store::update_settings(|s| {
@@ -1260,6 +1463,7 @@ impl SettingsPage {
                                             let imported_name = theme.name.clone();
                                             let style_opt = theme.ui_style;
                                             let op_opt = theme.background_opacity;
+                                            let layers_opt = theme.layer_opacity;
                                             store::update_settings(|s| {
                                                 if s.custom_themes.iter().any(|t| t.id == theme.id) {
                                                     theme.id = crate::theme::new_theme_id();
@@ -1273,6 +1477,7 @@ impl SettingsPage {
                                                 if let Some(op) = op_opt {
                                                     s.background_opacity = store::clamp_bg_opacity(op);
                                                 }
+                                                s.layer_opacity = layers_opt.clamped();
                                             });
                                             let _ = win_handle.update(cx, |_, window, cx| {
                                                 after_change("custom-theme", window, cx);
@@ -2317,9 +2522,34 @@ impl SettingsPage {
                 .child(row(
                     "Background opacity",
                     "Adjust window background transparency (100% is fully opaque)",
-                    self.background_opacity_slider(s.background_opacity, cx),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(self.background_opacity_slider(s.background_opacity, cx))
+                        .child(
+                            pill(
+                                "lo-toggle",
+                                Some(if self.show_layer_opacity { "chevron-up" } else { "sliders-horizontal" }),
+                                if self.show_layer_opacity { "Hide layers" } else { "Per layer" },
+                                cx,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_layer_opacity = !this.show_layer_opacity;
+                                cx.notify();
+                            })),
+                        ),
                     cx,
                 ))
+                .when(self.show_layer_opacity, |d| {
+                    d.child(stacked_row(
+                        "Per-layer opacity",
+                        "Override transparency independently for each background layer",
+                        self.render_layer_opacity_panel(&s, cx),
+                        cx,
+                    ))
+                })
                 .child(row("Accent color", "Switches, highlights, progress and the seek bar", accent_swatches(s.accent, cx), cx))
                 .child(row(
                     "Animations",

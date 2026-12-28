@@ -153,7 +153,8 @@ fn main() {
             let s = store::settings_snapshot();
             let custom = s.active_custom_theme_ref();
             let init_dark = custom.map(|t| t.dark).unwrap_or(true);
-            cx.set_global(ui::Pal::with_custom(s.ui_style, init_dark, s.accent, s.background_opacity, custom));
+            let init_pal = ui::Pal::with_custom(s.ui_style, init_dark, s.accent, s.background_opacity, s.layer_opacity, custom);
+            cx.set_global(init_pal);
             ui::apply_theme(None, cx);
             player::controller::init(cx);
             perf::mark("player init");
@@ -172,7 +173,7 @@ fn main() {
                 // On Linux (especially KDE Plasma / KWin), ask for client-side decorations so
                 // the WM doesn't draw a second server-side titlebar above our custom topbar (#664).
                 window_decorations: Some(WindowDecorations::Client),
-                window_background: ui::window_background_for_opacity(s.background_opacity),
+                window_background: ui::window_background_for_pal(init_pal),
                 window_min_size: Some(size(px(720.), px(480.))),
                 // GPUI draws an inactive window at most ~30 times a second by default, so a
                 // 60 fps video watched next to another app ran at half rate; frames are only

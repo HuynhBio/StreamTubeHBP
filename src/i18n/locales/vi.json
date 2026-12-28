@@ -1294,5 +1294,10 @@
   "Opacity": "Độ đục (Alpha)",
   "Color palette": "Bảng màu chọn nhanh",
   "Apply": "Áp dụng",
-  "Export theme": "Xuất theme"
+  "Export theme": "Xuất theme",
+  "Per layer": "Từng lớp",
+  "Hide layers": "Ẩn từng lớp",
+  "Per-layer opacity": "Độ trong suốt từng lớp",
+  "Override transparency independently for each background layer": "Tùy chỉnh độ trong suốt riêng cho từng lớp nền độc lập",
+  "Reset layers": "Đặt lại các lớp"
 }

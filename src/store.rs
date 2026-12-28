@@ -105,6 +105,8 @@ pub struct Settings {
     #[serde(default = "default_bg_opacity")]
     pub background_opacity: f32,
     #[serde(default)]
+    pub layer_opacity: crate::theme::LayerOpacity,
+    #[serde(default)]
     pub custom_themes: Vec<crate::theme::CustomTheme>,
     #[serde(default)]
     pub active_custom_theme: Option<String>,
@@ -372,6 +374,7 @@ impl Default for Settings {
             ui_style: UiStyle::default(),
             theme: "dark".into(),
             background_opacity: BG_OPACITY_MAX,
+            layer_opacity: crate::theme::LayerOpacity::default(),
             custom_themes: Vec::new(),
             active_custom_theme: None,
             app_language: AppLanguage::default(),

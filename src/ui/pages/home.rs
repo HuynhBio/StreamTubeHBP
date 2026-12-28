@@ -746,7 +746,7 @@ impl Render for HomePage {
             .child(
                 chip_row("home-chips", &self.chip_scroll, chips, cx.entity_id(), cx)
                     .py_3()
-                    .when(p.bg_opacity >= 0.999, |d| d.bg(p.bg)),
+                    .when(!p.is_transparent(), |d| d.bg(p.bg)),
             )
             .child(scroll_viewport("home-scroll", &self.scroll, body, window, cx))
     }

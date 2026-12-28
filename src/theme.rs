@@ -205,6 +205,118 @@ fn default_true() -> bool {
     true
 }
 
+/// The 5 background/surface layers that support independent opacity control (`0%`–`100%`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OpacityLayer {
+    ShellBg,
+    Canvas,
+    Surface1,
+    Surface2,
+    SurfaceOverlay,
+}
+
+impl OpacityLayer {
+    pub const ALL: &'static [Self] = &[
+        Self::ShellBg,
+        Self::Canvas,
+        Self::Surface1,
+        Self::Surface2,
+        Self::SurfaceOverlay,
+    ];
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::ShellBg => 0,
+            Self::Canvas => 1,
+            Self::Surface1 => 2,
+            Self::Surface2 => 3,
+            Self::SurfaceOverlay => 4,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        self.slot().key()
+    }
+
+    pub fn label(self) -> &'static str {
+        self.slot().label()
+    }
+
+    pub fn slot(self) -> ThemeSlot {
+        match self {
+            Self::ShellBg => ThemeSlot::ShellBg,
+            Self::Canvas => ThemeSlot::Canvas,
+            Self::Surface1 => ThemeSlot::Surface1,
+            Self::Surface2 => ThemeSlot::Surface2,
+            Self::SurfaceOverlay => ThemeSlot::SurfaceOverlay,
+        }
+    }
+
+    pub fn from_slot(slot: ThemeSlot) -> Option<Self> {
+        match slot {
+            ThemeSlot::ShellBg => Some(Self::ShellBg),
+            ThemeSlot::Canvas => Some(Self::Canvas),
+            ThemeSlot::Surface1 => Some(Self::Surface1),
+            ThemeSlot::Surface2 => Some(Self::Surface2),
+            ThemeSlot::SurfaceOverlay => Some(Self::SurfaceOverlay),
+            _ => None,
+        }
+    }
+
+    pub fn get(self, layers: &LayerOpacity) -> Option<f32> {
+        match self {
+            Self::ShellBg => layers.shell_bg,
+            Self::Canvas => layers.canvas,
+            Self::Surface1 => layers.surface_1,
+            Self::Surface2 => layers.surface_2,
+            Self::SurfaceOverlay => layers.surface_overlay,
+        }
+    }
+
+    pub fn set(self, layers: &mut LayerOpacity, value: Option<f32>) {
+        let v = value.map(crate::store::clamp_bg_opacity);
+        match self {
+            Self::ShellBg => layers.shell_bg = v,
+            Self::Canvas => layers.canvas = v,
+            Self::Surface1 => layers.surface_1 = v,
+            Self::Surface2 => layers.surface_2 = v,
+            Self::SurfaceOverlay => layers.surface_overlay = v,
+        }
+    }
+}
+
+/// Optional per-layer opacity overrides (`0.0..=1.0`). `None` inherits from global `background_opacity`
+/// (or the style's built-in overlay opacity for `surface_overlay`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LayerOpacity {
+    pub shell_bg: Option<f32>,
+    pub canvas: Option<f32>,
+    pub surface_1: Option<f32>,
+    pub surface_2: Option<f32>,
+    pub surface_overlay: Option<f32>,
+}
+
+impl LayerOpacity {
+    pub fn clamped(self) -> Self {
+        Self {
+            shell_bg: self.shell_bg.map(crate::store::clamp_bg_opacity),
+            canvas: self.canvas.map(crate::store::clamp_bg_opacity),
+            surface_1: self.surface_1.map(crate::store::clamp_bg_opacity),
+            surface_2: self.surface_2.map(crate::store::clamp_bg_opacity),
+            surface_overlay: self.surface_overlay.map(crate::store::clamp_bg_opacity),
+        }
+    }
+
+    pub fn any_custom(self) -> bool {
+        self.shell_bg.is_some()
+            || self.canvas.is_some()
+            || self.surface_1.is_some()
+            || self.surface_2.is_some()
+            || self.surface_overlay.is_some()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CustomTheme {
@@ -215,8 +327,11 @@ pub struct CustomTheme {
     pub dark: bool,
     /// Optional recommended layout preset when activating/importing this theme.
     pub ui_style: Option<UiStyle>,
-    /// Optional recommended window background opacity (`0.45..=1.0`).
+    /// Optional recommended global window background opacity (`0.0..=1.0`).
     pub background_opacity: Option<f32>,
+    /// Optional per-layer opacity overrides (`0.0..=1.0`).
+    #[serde(default)]
+    pub layer_opacity: LayerOpacity,
     pub colors: ThemeColors,
 }
 
@@ -228,6 +343,7 @@ impl Default for CustomTheme {
             dark: true,
             ui_style: None,
             background_opacity: None,
+            layer_opacity: LayerOpacity::default(),
             colors: ThemeColors::default(),
         }
     }
@@ -428,6 +544,7 @@ pub fn parse_theme_json(raw: &str) -> anyhow::Result<CustomTheme> {
     if let Some(op) = theme.background_opacity {
         theme.background_opacity = Some(crate::store::clamp_bg_opacity(op));
     }
+    theme.layer_opacity = theme.layer_opacity.clamped();
     theme.colors.validate_and_normalize()?;
     Ok(theme)
 }
@@ -510,6 +627,11 @@ mod tests {
             dark: true,
             ui_style: Some(UiStyle::Bento),
             background_opacity: Some(0.88),
+            layer_opacity: LayerOpacity {
+                canvas: Some(0.0),
+                surface_1: Some(0.45),
+                ..Default::default()
+            },
             colors: ThemeColors {
                 canvas: Some("#0b0c0e".into()),
                 accent: Some("#0fa".into()),
@@ -521,6 +643,8 @@ mod tests {
         let parsed = parse_theme_json(&json).unwrap();
         assert_eq!(parsed.name, "Midnight Neon");
         assert_eq!(parsed.ui_style, Some(UiStyle::Bento));
+        assert_eq!(parsed.layer_opacity.canvas, Some(0.0));
+        assert_eq!(parsed.layer_opacity.surface_1, Some(0.45));
         assert_eq!(parsed.colors.canvas.as_deref(), Some("#0B0C0E"));
         assert_eq!(parsed.colors.accent.as_deref(), Some("#00FFAA"));
         assert_eq!(parsed.colors.border_subtle.as_deref(), Some("#FFFFFF18"));

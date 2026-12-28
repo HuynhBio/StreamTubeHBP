@@ -166,7 +166,7 @@ impl Pal {
     }
 
     pub fn new(style: crate::store::UiStyle, dark: bool, accent: u32, bg_opacity: f32) -> Self {
-        Self::with_custom(style, dark, accent, bg_opacity, None)
+        Self::with_custom(style, dark, accent, bg_opacity, crate::theme::LayerOpacity::default(), None)
     }
 
     pub fn with_custom(
@@ -174,10 +174,12 @@ impl Pal {
         dark: bool,
         accent: u32,
         bg_opacity: f32,
+        layer_opacity: crate::theme::LayerOpacity,
         custom: Option<&crate::theme::CustomTheme>,
     ) -> Self {
         use crate::store::UiStyle;
         let bg_opacity = crate::store::clamp_bg_opacity(bg_opacity);
+        let layer_opacity = layer_opacity.clamped();
         let dark = custom.map(|t| t.dark).unwrap_or(dark);
         let metrics = UiMetrics::for_style(style);
         let (
@@ -325,31 +327,39 @@ impl Pal {
             ),
         };
 
-        let (shell_a, s1_a, s2_a, s3_a) = if bg_opacity < 0.999 {
-            let shell_a = if style == UiStyle::Bento {
+        let shell_a = layer_opacity.shell_bg.unwrap_or_else(|| {
+            if bg_opacity < 0.999 && style == UiStyle::Bento {
                 (bg_opacity * 0.6).clamp(0.0, 1.0)
             } else {
                 bg_opacity
-            };
-            let s1_a = bg_opacity;
-            let s2_a = if bg_opacity <= 0.005 { 0.0 } else { (bg_opacity * 1.12).min(1.0) };
-            let s3_a = if bg_opacity <= 0.005 { 0.10 } else { (bg_opacity * 1.22).clamp(0.10, 1.0) };
-            (shell_a, s1_a, s2_a, s3_a)
+            }
+        });
+        let canvas_a = layer_opacity.canvas.unwrap_or(bg_opacity);
+        let s1_a = layer_opacity.surface_1.unwrap_or(bg_opacity);
+        let s2_a = layer_opacity.surface_2.unwrap_or_else(|| {
+            if bg_opacity >= 0.999 {
+                1.0
+            } else if bg_opacity <= 0.005 {
+                0.0
+            } else {
+                (bg_opacity * 1.12).min(1.0)
+            }
+        });
+        let s3_a = if s2_a >= 0.999 {
+            1.0
+        } else if s2_a <= 0.005 {
+            0.10
         } else {
-            (1.0, 1.0, 1.0, 1.0)
+            (s2_a * 1.15).clamp(0.10, 1.0)
         };
+        let overlay_a = layer_opacity.surface_overlay.unwrap_or(surface_overlay.a);
 
-        let (shell_bg, canvas, surface_1, surface_2, surface_3) = if bg_opacity < 0.999 {
-            (
-                shell_bg.opacity(shell_a),
-                canvas.opacity(bg_opacity),
-                surface_1.opacity(s1_a),
-                surface_2.opacity(s2_a),
-                surface_3.opacity(s3_a),
-            )
-        } else {
-            (shell_bg, canvas, surface_1, surface_2, surface_3)
-        };
+        let shell_bg = shell_bg.opacity(shell_a);
+        let canvas = canvas.opacity(canvas_a);
+        let surface_1 = surface_1.opacity(s1_a);
+        let surface_2 = surface_2.opacity(s2_a);
+        let surface_3 = surface_3.opacity(s3_a);
+        let surface_overlay = surface_overlay.opacity(overlay_a);
 
         let mut accent_hsla: Hsla = rgb(accent).into();
         let mut accent_soft = rgba_alpha(accent, 0.14);
@@ -384,13 +394,13 @@ impl Pal {
         );
 
         if let Some(ct) = custom {
-            let apply_surface = |slot: Option<&str>, dst: &mut Hsla, opacity_scale: f32| {
+            let apply_surface = |slot: Option<&str>, dst: &mut Hsla, layer_a: f32| {
                 if let Some(hex) = slot
                     && let Some((r, g, b, a)) = crate::theme::parse_hex_rgba(hex)
                 {
                     let mut c = crate::theme::rgba8_to_hsla(r, g, b, a);
-                    if a == 255 && bg_opacity < 0.999 {
-                        c.a = opacity_scale;
+                    if a == 255 {
+                        c.a = layer_a;
                     }
                     *dst = c;
                 }
@@ -403,11 +413,11 @@ impl Pal {
                 }
             };
             apply_surface(ct.colors.shell_bg.as_deref(), &mut shell_bg, shell_a);
-            apply_surface(ct.colors.canvas.as_deref(), &mut canvas, bg_opacity);
+            apply_surface(ct.colors.canvas.as_deref(), &mut canvas, canvas_a);
             apply_surface(ct.colors.surface_1.as_deref(), &mut surface_1, s1_a);
             apply_surface(ct.colors.surface_2.as_deref(), &mut surface_2, s2_a);
             apply_surface(ct.colors.surface_3.as_deref(), &mut surface_3, s3_a);
-            apply_plain(ct.colors.surface_overlay.as_deref(), &mut surface_overlay);
+            apply_surface(ct.colors.surface_overlay.as_deref(), &mut surface_overlay, overlay_a);
             apply_plain(ct.colors.border_subtle.as_deref(), &mut border_subtle);
             apply_plain(ct.colors.border_strong.as_deref(), &mut border_strong);
             apply_plain(ct.colors.text_primary.as_deref(), &mut text_primary);
@@ -459,6 +469,14 @@ impl Pal {
             chip_active_fg: canvas,
             members,
         }
+    }
+
+    /// Returns `true` when any primary background layer is translucent and needs an alpha window.
+    pub fn is_transparent(&self) -> bool {
+        self.shell_bg.a < 0.999
+            || self.canvas.a < 0.999
+            || self.surface_1.a < 0.999
+            || self.surface_2.a < 0.999
     }
 
     /// Reads the currently resolved color for a [`crate::theme::ThemeSlot`].
@@ -519,8 +537,8 @@ pub fn ui_rem_size() -> Pixels {
     rem_size_for_scale(crate::store::settings_snapshot().ui_scale)
 }
 
-pub fn window_background_for_opacity(opacity: f32) -> WindowBackgroundAppearance {
-    if crate::store::clamp_bg_opacity(opacity) < 0.999 {
+pub fn window_background_for_pal(p: Pal) -> WindowBackgroundAppearance {
+    if p.is_transparent() {
         WindowBackgroundAppearance::Transparent
     } else {
         WindowBackgroundAppearance::Opaque
@@ -588,22 +606,40 @@ pub fn preview_background_opacity(opacity: f32, window: &mut Window, cx: &mut Ap
         _ => true,
     });
     let opacity = crate::store::clamp_bg_opacity(opacity);
-    let p = Pal::with_custom(s.ui_style, dark, s.accent, opacity, custom);
+    let p = Pal::with_custom(s.ui_style, dark, s.accent, opacity, s.layer_opacity, custom);
     cx.set_global(p);
     sync_kit_theme(p, None, cx);
-    let bg_app = window_background_for_opacity(opacity);
-    window.set_background_appearance(bg_app);
+    window.set_background_appearance(window_background_for_pal(p));
+    hide_window_border(window);
+    cx.refresh_windows();
+}
+
+/// Applies a live per-layer opacity preview without touching disk settings.
+pub fn preview_layer_opacity(layer_opacity: crate::theme::LayerOpacity, window: &mut Window, cx: &mut App) {
+    let s = crate::store::settings_snapshot();
+    let custom = s.active_custom_theme_ref();
+    let dark = custom.map(|t| t.dark).unwrap_or_else(|| match s.theme.as_str() {
+        "light" => false,
+        "system" => matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
+        _ => true,
+    });
+    let p = Pal::with_custom(s.ui_style, dark, s.accent, s.background_opacity, layer_opacity, custom);
+    cx.set_global(p);
+    sync_kit_theme(p, None, cx);
+    window.set_background_appearance(window_background_for_pal(p));
     hide_window_border(window);
     cx.refresh_windows();
 }
 
 /// Applies a live custom-theme color preview without writing to disk (used while dragging color sliders).
-pub fn preview_custom_theme(custom: &crate::theme::CustomTheme, cx: &mut App) {
+pub fn preview_custom_theme(custom: &crate::theme::CustomTheme, window: &mut Window, cx: &mut App) {
     let s = crate::store::settings_snapshot();
     let bg_opacity = crate::store::clamp_bg_opacity(s.background_opacity);
-    let p = Pal::with_custom(s.ui_style, custom.dark, s.accent, bg_opacity, Some(custom));
+    let p = Pal::with_custom(s.ui_style, custom.dark, s.accent, bg_opacity, s.layer_opacity, Some(custom));
     cx.set_global(p);
     sync_kit_theme(p, None, cx);
+    window.set_background_appearance(window_background_for_pal(p));
+    hide_window_border(window);
     cx.refresh_windows();
 }
 
@@ -616,9 +652,9 @@ pub fn apply_theme(window: Option<&mut Window>, cx: &mut App) {
         _ => true,
     });
     let bg_opacity = crate::store::clamp_bg_opacity(s.background_opacity);
-    let p = Pal::with_custom(s.ui_style, dark, s.accent, bg_opacity, custom);
+    let p = Pal::with_custom(s.ui_style, dark, s.accent, bg_opacity, s.layer_opacity, custom);
     cx.set_global(p);
-    let bg_app = window_background_for_opacity(bg_opacity);
+    let bg_app = window_background_for_pal(p);
     let current_handle = window.as_ref().map(|w| w.window_handle());
     let rem = rem_size_for_scale(s.ui_scale);
     if let Some(w) = window {
@@ -1263,6 +1299,7 @@ mod tests {
                     assert!(tp.surface_overlay.a >= 0.95);
 
                     let full_t = Pal::new(style, dark, accent, 0.0);
+                    assert!(full_t.is_transparent());
                     assert!(full_t.shell_bg.a.abs() < 1e-5);
                     assert!(full_t.canvas.a.abs() < 1e-5);
                     assert!(full_t.surface_1.a.abs() < 1e-5);
@@ -1271,5 +1308,42 @@ mod tests {
                 }
             }
         }
+
+        // Per-layer opacity override activates window transparency even when global opacity is 100%
+        let per_layer = Pal::with_custom(
+            UiStyle::Obsidian,
+            true,
+            0xff0033,
+            1.0,
+            crate::theme::LayerOpacity {
+                canvas: Some(0.0),
+                surface_1: Some(0.4),
+                ..Default::default()
+            },
+            None,
+        );
+        assert!(per_layer.is_transparent());
+        assert!(per_layer.canvas.a.abs() < 1e-5);
+        assert!((per_layer.surface_1.a - 0.4).abs() < 1e-5);
+        assert!((per_layer.surface_2.a - 1.0).abs() < 1e-5);
+
+        // Explicit #RRGGBBAA in CustomTheme activates window transparency independently
+        let ct = crate::theme::CustomTheme {
+            colors: crate::theme::ThemeColors {
+                canvas: Some("#11223340".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let from_hex = Pal::with_custom(
+            UiStyle::Obsidian,
+            true,
+            0xff0033,
+            1.0,
+            crate::theme::LayerOpacity::default(),
+            Some(&ct),
+        );
+        assert!(from_hex.is_transparent());
+        assert!((from_hex.canvas.a - (0x40 as f32 / 255.0)).abs() < 0.01);
     }
 }
