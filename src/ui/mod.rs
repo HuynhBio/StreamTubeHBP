@@ -110,6 +110,7 @@ pub struct Pal {
     pub style: crate::store::UiStyle,
     #[allow(dead_code)]
     pub metrics: UiMetrics,
+    pub bg_opacity: f32,
     // 4-tier surface elevation & semantic tokens (Phases 1-5)
     #[allow(dead_code)]
     pub shell_bg: Hsla,
@@ -164,8 +165,9 @@ impl Pal {
         if self.dark { rgb(0x4a4a4a).into() } else { rgb(0xd4d4d4).into() }
     }
 
-    pub fn new(style: crate::store::UiStyle, dark: bool, accent: u32) -> Self {
+    pub fn new(style: crate::store::UiStyle, dark: bool, accent: u32, bg_opacity: f32) -> Self {
         use crate::store::UiStyle;
+        let bg_opacity = crate::store::clamp_bg_opacity(bg_opacity);
         let metrics = UiMetrics::for_style(style);
         let (
             shell_bg,
@@ -312,6 +314,26 @@ impl Pal {
             ),
         };
 
+        let (shell_bg, canvas, surface_1, surface_2, surface_3) = if bg_opacity < 0.999 {
+            let shell_a = if style == UiStyle::Bento {
+                (bg_opacity * 0.58).clamp(0.18, 0.95)
+            } else {
+                bg_opacity
+            };
+            let s1_a = (bg_opacity + 0.06).min(1.0);
+            let s2_a = (bg_opacity + 0.14).min(1.0);
+            let s3_a = (bg_opacity + 0.22).min(1.0);
+            (
+                shell_bg.opacity(shell_a),
+                canvas.opacity(bg_opacity),
+                surface_1.opacity(s1_a),
+                surface_2.opacity(s2_a),
+                surface_3.opacity(s3_a),
+            )
+        } else {
+            (shell_bg, canvas, surface_1, surface_2, surface_3)
+        };
+
         let accent_hsla: Hsla = rgb(accent).into();
         let accent_soft = rgba_alpha(accent, 0.14);
         let accent_border = rgba_alpha(accent, 0.50);
@@ -321,6 +343,7 @@ impl Pal {
             dark,
             style,
             metrics,
+            bg_opacity,
             shell_bg,
             canvas,
             surface_1,
@@ -365,6 +388,30 @@ pub fn ui_rem_size() -> Pixels {
     rem_size_for_scale(crate::store::settings_snapshot().ui_scale)
 }
 
+pub fn window_background_for_opacity(opacity: f32) -> WindowBackgroundAppearance {
+    if crate::store::clamp_bg_opacity(opacity) < 0.999 {
+        WindowBackgroundAppearance::Transparent
+    } else {
+        WindowBackgroundAppearance::Opaque
+    }
+}
+
+/// Applies a live background-opacity preview without touching disk settings (used while dragging the slider).
+pub fn preview_background_opacity(opacity: f32, window: &mut Window, cx: &mut App) {
+    let s = crate::store::settings_snapshot();
+    let dark = match s.theme.as_str() {
+        "light" => false,
+        "system" => matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
+        _ => true,
+    };
+    let opacity = crate::store::clamp_bg_opacity(opacity);
+    let p = Pal::new(s.ui_style, dark, s.accent, opacity);
+    cx.set_global(p);
+    let bg_app = window_background_for_opacity(opacity);
+    window.set_background_appearance(bg_app);
+    cx.refresh_windows();
+}
+
 pub fn apply_theme(window: Option<&mut Window>, cx: &mut App) {
     let s = crate::store::settings_snapshot();
     let dark = match s.theme.as_str() {
@@ -372,14 +419,38 @@ pub fn apply_theme(window: Option<&mut Window>, cx: &mut App) {
         "system" => window.as_ref().map(|w| matches!(w.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)).unwrap_or(true),
         _ => true,
     };
-    let p = Pal::new(s.ui_style, dark, s.accent);
+    let bg_opacity = crate::store::clamp_bg_opacity(s.background_opacity);
+    let p = Pal::new(s.ui_style, dark, s.accent, bg_opacity);
     cx.set_global(p);
+    let bg_app = window_background_for_opacity(bg_opacity);
+    let current_handle = window.as_ref().map(|w| w.window_handle());
     let rem = rem_size_for_scale(s.ui_scale);
-    gpui_kit::component::Theme::change(
-        if dark { gpui_kit::component::ThemeMode::Dark } else { gpui_kit::component::ThemeMode::Light },
-        window,
-        cx,
-    );
+    let window = window;
+    if let Some(w) = window {
+        w.set_background_appearance(bg_app);
+        gpui_kit::component::Theme::change(
+            if dark { gpui_kit::component::ThemeMode::Dark } else { gpui_kit::component::ThemeMode::Light },
+            Some(w),
+            cx,
+        );
+    } else {
+        gpui_kit::component::Theme::change(
+            if dark { gpui_kit::component::ThemeMode::Dark } else { gpui_kit::component::ThemeMode::Light },
+            None,
+            cx,
+        );
+    }
+    cx.defer(move |cx| {
+        let pip = crate::ui::pip::handle(cx);
+        for handle in cx.windows() {
+            if Some(handle) == current_handle || Some(handle) == pip {
+                continue;
+            }
+            let _ = handle.update(cx, |_, win, _| {
+                win.set_background_appearance(bg_app);
+            });
+        }
+    });
     // text cursor, focus rings and selections follow the accent color; font_size follows
     // ui_scale so gpui-component's Root::render keeps rem_size steady on cached frames (#337)
     gpui_kit::component::Theme::update(cx, |t| {
@@ -978,9 +1049,10 @@ mod tests {
         for &style in UiStyle::ALL {
             for dark in [true, false] {
                 for accent in ACCENTS {
-                    let p = Pal::new(style, dark, accent);
+                    let p = Pal::new(style, dark, accent, 1.0);
                     assert_eq!(p.style, style);
                     assert_eq!(p.dark, dark);
+                    assert!((p.bg_opacity - 1.0).abs() < 1e-5);
                     assert!((p.accent_soft.a - 0.14).abs() < 1e-5);
                     assert!((p.accent_border.a - 0.50).abs() < 1e-5);
                     assert!(p.surface_overlay.a >= 0.95);
@@ -991,6 +1063,11 @@ mod tests {
                     assert_eq!(p.text, p.text_primary);
                     assert_eq!(p.text2, p.text_secondary);
                     assert_eq!(p.text3, p.text_muted);
+
+                    let tp = Pal::new(style, dark, accent, 0.75);
+                    assert!((tp.canvas.a - 0.75).abs() < 1e-5);
+                    assert!(tp.surface_1.a > tp.canvas.a);
+                    assert!(tp.surface_overlay.a >= 0.95);
                 }
             }
         }

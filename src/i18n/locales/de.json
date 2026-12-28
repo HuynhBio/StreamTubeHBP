@@ -1248,5 +1248,6 @@
   "Zoom out": "Verkleinern",
   "Zulu": "Zulu",
   "Layout density, surfaces, and visual character": "Layout-Dichte, Oberflächen und visueller Charakter",
-  "UI style": "Oberflächenstil"
+  "UI style": "Oberflächenstil",
+  "Adjust window background transparency (100% is fully opaque)": "Transparenz des Fensterhintergrunds anpassen (100 % ist vollständig deckend)"
 }

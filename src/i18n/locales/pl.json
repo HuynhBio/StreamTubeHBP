@@ -1248,5 +1248,6 @@
   "Zoom out": "Pomniejsz",
   "Zulu": "zulu",
   "Layout density, surfaces, and visual character": "Gęstość układu, powierzchnie i charakter wizualny",
-  "UI style": "Styl interfejsu"
+  "UI style": "Styl interfejsu",
+  "Adjust window background transparency (100% is fully opaque)": "Dostosuj przezroczystość tła okna (100% oznacza pełne krycie)"
 }

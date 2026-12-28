@@ -1248,5 +1248,6 @@
   "Zoom out": "Diminuir zoom",
   "Zulu": "Zulu",
   "Layout density, surfaces, and visual character": "Densidade do layout, superfícies e caráter visual",
-  "UI style": "Estilo da interface"
+  "UI style": "Estilo da interface",
+  "Adjust window background transparency (100% is fully opaque)": "Ajusta a transparência do fundo da janela (100% é totalmente opaco)"
 }

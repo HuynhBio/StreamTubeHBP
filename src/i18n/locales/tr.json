@@ -1248,5 +1248,6 @@
   "Zoom out": "Uzaklaştır",
   "Zulu": "Zuluca",
   "Layout density, surfaces, and visual character": "Yerleşim yoğunluğu, yüzeyler ve görsel karakter",
-  "UI style": "Arayüz stili"
+  "UI style": "Arayüz stili",
+  "Adjust window background transparency (100% is fully opaque)": "Pencere arka plan saydamlığını ayarlayın (%100 tamamen opaktır)"
 }

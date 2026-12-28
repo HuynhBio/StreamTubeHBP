@@ -150,7 +150,7 @@ fn main() {
             player::preview::init(cx);
             perf::mark("preview init");
             let s = store::settings_snapshot();
-            cx.set_global(ui::Pal::new(s.ui_style, true, s.accent));
+            cx.set_global(ui::Pal::new(s.ui_style, true, s.accent, s.background_opacity));
             ui::apply_theme(None, cx);
             player::controller::init(cx);
             perf::mark("player init");
@@ -169,6 +169,7 @@ fn main() {
                 // On Linux (especially KDE Plasma / KWin), ask for client-side decorations so
                 // the WM doesn't draw a second server-side titlebar above our custom topbar (#664).
                 window_decorations: Some(WindowDecorations::Client),
+                window_background: ui::window_background_for_opacity(s.background_opacity),
                 window_min_size: Some(size(px(720.), px(480.))),
                 // GPUI draws an inactive window at most ~30 times a second by default, so a
                 // 60 fps video watched next to another app ran at half rate; frames are only

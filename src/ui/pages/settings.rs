@@ -56,6 +56,8 @@ pub struct SettingsPage {
     rem_size: std::cell::Cell<Pixels>,
     cap_drag: Option<u32>,
     cap_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    bg_opacity_drag: Option<f32>,
+    bg_opacity_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     search: Entity<InputState>,
     /// SponsorBlock contribution stats for the private ID (None while loading)
     sb_stats: Option<Result<crate::api::services::SbUserInfo, String>>,
@@ -166,6 +168,8 @@ impl SettingsPage {
             rem_size: std::cell::Cell::new(px(16.)),
             cap_drag: None,
             cap_bounds: std::rc::Rc::new(std::cell::Cell::new(Bounds::default())),
+            bg_opacity_drag: None,
+            bg_opacity_bounds: std::rc::Rc::new(std::cell::Cell::new(Bounds::default())),
             search,
             sb_stats: None,
             sb_serial: 0,
@@ -872,6 +876,86 @@ impl SettingsPage {
             .into_any_element()
     }
 
+    fn background_opacity_slider(&self, opacity: f32, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let cur = store::clamp_bg_opacity(self.bg_opacity_drag.unwrap_or(opacity));
+        let span = store::BG_OPACITY_MAX - store::BG_OPACITY_MIN;
+        let frac = ((cur - store::BG_OPACITY_MIN) / span).clamp(0.0, 1.0);
+        let bounds = self.bg_opacity_bounds.clone();
+        let at = |this: &Self, x: Pixels| {
+            let b = this.bg_opacity_bounds.get();
+            let w: f32 = b.size.width.into();
+            let dx: f32 = (x - b.origin.x).into();
+            let t = if w > 0.0 { (dx / w).clamp(0.0, 1.0) } else { 1.0 };
+            let raw = store::BG_OPACITY_MIN + t * (store::BG_OPACITY_MAX - store::BG_OPACITY_MIN);
+            (raw * 100.0).round() / 100.0
+        };
+        let pct = (cur * 100.0).round() as u32;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_3()
+            .child(div().text_xs().text_color(p.text_muted).child(format!("{}%", (store::BG_OPACITY_MIN * 100.0).round() as u32)))
+            .child(
+                div()
+                    .id("bg-opacity-slider")
+                    .relative()
+                    .w(px(200.))
+                    .py_3()
+                    .cursor_pointer()
+                    .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full())
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(px(4.))
+                            .rounded_full()
+                            .bg(p.border_strong)
+                            .child(div().h_full().rounded_full().w(relative(frac)).bg(p.accent))
+                            .child(div().absolute().top(px(-5.)).left(relative(frac)).ml(px(-7.)).size(px(14.)).rounded_full().bg(p.accent)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            let val = at(this, ev.position.x);
+                            this.bg_opacity_drag = Some(val);
+                            crate::ui::preview_background_opacity(val, window, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, window, cx| {
+                        if this.bg_opacity_drag.is_none() {
+                            return;
+                        }
+                        if ev.pressed_button != Some(MouseButton::Left) {
+                            this.finish_bg_opacity_drag(window, cx);
+                            return;
+                        }
+                        let val = at(this, ev.position.x);
+                        if this.bg_opacity_drag.is_none_or(|prev| (prev - val).abs() > 0.005) {
+                            this.bg_opacity_drag = Some(val);
+                            crate::ui::preview_background_opacity(val, window, cx);
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, window, cx| this.finish_bg_opacity_drag(window, cx)))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, window, cx| this.finish_bg_opacity_drag(window, cx))),
+            )
+            .child(div().text_xs().text_color(p.text_muted).child("100%"))
+            .child(div().flex_none().w_12().text_right().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text_primary).child(format!("{pct}%")))
+            .into_any_element()
+    }
+
+    fn finish_bg_opacity_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(val) = self.bg_opacity_drag.take() {
+            let val = store::clamp_bg_opacity(val);
+            store::update_settings(|s| s.background_opacity = val);
+            after_change("bg-opacity", window, cx);
+            cx.notify();
+        }
+    }
+
     fn finish_caption_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(size) = self.cap_drag.take() {
             store::update_settings(|s| s.caption_size = size);
@@ -1404,6 +1488,12 @@ impl SettingsPage {
                     "Theme",
                     "",
                     self.choice("theme", &[("dark".to_string(), "Dark"), ("light".to_string(), "Light"), ("system".to_string(), "System")], s.theme.clone(), |s, v| s.theme = v, cx),
+                    cx,
+                ))
+                .child(row(
+                    "Background opacity",
+                    "Adjust window background transparency (100% is fully opaque)",
+                    self.background_opacity_slider(s.background_opacity, cx),
                     cx,
                 ))
                 .child(row("Accent color", "Switches, highlights, progress and the seek bar", accent_swatches(s.accent, cx), cx))

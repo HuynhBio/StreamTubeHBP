@@ -1248,5 +1248,6 @@
   "Zoom out": "Уменьшить масштаб",
   "Zulu": "Зулу",
   "Layout density, surfaces, and visual character": "Плотность макета, поверхности и визуальный стиль",
-  "UI style": "Стиль интерфейса"
+  "UI style": "Стиль интерфейса",
+  "Adjust window background transparency (100% is fully opaque)": "Настройка прозрачности фона окна (100% — полностью непрозрачный)"
 }

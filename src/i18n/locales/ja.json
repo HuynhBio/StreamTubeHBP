@@ -1248,5 +1248,6 @@
   "Zoom out": "縮小",
   "Zulu": "ズールー語",
   "Layout density, surfaces, and visual character": "レイアウト密度、サーフェス、ビジュアルの雰囲気",
-  "UI style": "UIスタイル"
+  "UI style": "UIスタイル",
+  "Adjust window background transparency (100% is fully opaque)": "ウィンドウ背景の透明度を調整します（100%で完全不透明）"
 }

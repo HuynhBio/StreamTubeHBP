@@ -1248,5 +1248,6 @@
   "Zoom out": "تصغير",
   "Zulu": "الزولو",
   "Layout density, surfaces, and visual character": "كثافة التخطيط والأسطح والطابع البصري",
-  "UI style": "نمط الواجهة"
+  "UI style": "نمط الواجهة",
+  "Adjust window background transparency (100% is fully opaque)": "ضبط شفافية خلفية النافذة (100% معتم تمامًا)"
 }

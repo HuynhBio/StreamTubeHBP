@@ -743,7 +743,11 @@ impl Render for HomePage {
             .size_full()
             .flex()
             .flex_col()
-            .child(chip_row("home-chips", &self.chip_scroll, chips, cx.entity_id(), cx).py_3().bg(p.bg))
+            .child(
+                chip_row("home-chips", &self.chip_scroll, chips, cx.entity_id(), cx)
+                    .py_3()
+                    .when(p.bg_opacity >= 0.999, |d| d.bg(p.bg)),
+            )
             .child(scroll_viewport("home-scroll", &self.scroll, body, window, cx))
     }
 }

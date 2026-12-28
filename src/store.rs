@@ -80,6 +80,21 @@ impl UiStyle {
     }
 }
 
+pub const BG_OPACITY_MIN: f32 = 0.45;
+pub const BG_OPACITY_MAX: f32 = 1.0;
+
+pub fn clamp_bg_opacity(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(BG_OPACITY_MIN, BG_OPACITY_MAX)
+    } else {
+        BG_OPACITY_MAX
+    }
+}
+
+fn default_bg_opacity() -> f32 {
+    BG_OPACITY_MAX
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -87,6 +102,8 @@ pub struct Settings {
     #[serde(default)]
     pub ui_style: UiStyle,
     pub theme: String,
+    #[serde(default = "default_bg_opacity")]
+    pub background_opacity: f32,
     pub app_language: AppLanguage,
     pub accent: u32,
     pub start_page: String,
@@ -350,6 +367,7 @@ impl Default for Settings {
         Self {
             ui_style: UiStyle::default(),
             theme: "dark".into(),
+            background_opacity: BG_OPACITY_MAX,
             app_language: AppLanguage::default(),
             accent: 0xff0033,
             start_page: "last".into(),

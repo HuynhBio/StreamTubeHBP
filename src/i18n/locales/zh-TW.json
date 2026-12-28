@@ -1248,5 +1248,6 @@
   "Zoom out": "縮小",
   "Zulu": "祖魯文",
   "Layout density, surfaces, and visual character": "版面密度、介面層級與視覺風格",
-  "UI style": "介面風格"
+  "UI style": "介面風格",
+  "Adjust window background transparency (100% is fully opaque)": "調整視窗背景透明度（100% 為完全不透明）"
 }

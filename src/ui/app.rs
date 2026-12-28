@@ -362,6 +362,7 @@ fn open_window_with_tab(
             ..Default::default()
         }),
         window_decorations: Some(WindowDecorations::Client),
+        window_background: window_background_for_opacity(store::settings_snapshot().background_opacity),
         window_min_size: Some(size(px(720.), px(480.))),
         inactive_frame_interval: None,
         low_power_frame_interval: None,
@@ -2398,11 +2399,12 @@ impl Render for Shell {
         let app_root_move = self.app.clone();
         let app_root_up = self.app.clone();
         let app_root_up_out = self.app.clone();
+        let p_shell = pal(cx);
         div()
             .image_cache(a.images.clone())
             .size_full()
             .relative()
-            .bg(pal(cx).shell_bg)
+            .when(p_shell.bg_opacity >= 0.999, |d| d.bg(p_shell.shell_bg))
             .on_mouse_move(move |ev: &MouseMoveEvent, window, cx| {
                 let pending = {
                     let mut guard = PENDING_CROSS_WINDOW_DROP.lock();
@@ -8419,7 +8421,8 @@ impl Render for AppView {
             .relative()
             .flex()
             .flex_col()
-            .bg(p.shell_bg)
+            .when(fullscreen, |d| d.bg(black()))
+            .when(!fullscreen && (is_bento || p.bg_opacity >= 0.999), |d| d.bg(p.shell_bg))
             .when(!fullscreen, |d| d.p(p.metrics.shell_pad).gap(p.metrics.shell_gap))
             .text_color(p.text_primary)
             .font_family(".SystemUIFont")
