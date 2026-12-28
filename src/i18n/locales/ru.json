@@ -1246,5 +1246,7 @@
   "yt-dlp path": "Путь к yt-dlp",
   "Zoom in": "Увеличить масштаб",
   "Zoom out": "Уменьшить масштаб",
-  "Zulu": "Зулу"
+  "Zulu": "Зулу",
+  "Layout density, surfaces, and visual character": "Плотность макета, поверхности и визуальный стиль",
+  "UI style": "Стиль интерфейса"
 }

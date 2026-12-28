@@ -1246,5 +1246,7 @@
   "yt-dlp path": "chemin d'accès yt-dlp",
   "Zoom in": "Zoom avant",
   "Zoom out": "Zoom arrière",
-  "Zulu": "Zoulou"
+  "Zulu": "Zoulou",
+  "Layout density, surfaces, and visual character": "Densité de mise en page, surfaces et caractère visuel",
+  "UI style": "Style d’interface"
 }
