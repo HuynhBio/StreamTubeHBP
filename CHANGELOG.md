@@ -1,9 +1,9 @@
 # Changelog
 
-## HuynhBioPatch-0.0.2 (2026-12-25)
+## HuynhBioPatch-0.0.2 (2026-12-26)
 
 ### Thuật toán lấy nguồn & Phát video
-- **Khắc phục triệt để bộ giải JS YouTube (`yt-dlp/ejs 0.9.0+`)**: Cập nhật lớp bootstrap hỗ trợ định dạng `lib.lib` + `require("meriyah" | "astring")` + `jsc.default(...)`, sửa lỗi `Dynamic require of "meriyah" is not supported` trên Deno 2.9+, bổ sung polyfill `structuredClone` cho QuickJS và tự động chuyển dự phòng từ Deno sang QuickJS tích hợp khi cần.
+- **Khắc phục triệt để bộ giải JS YouTube (`yt-dlp/ejs 0.9.0+`)**: Cập nhật lớp bootstrap hỗ trợ định dạng `lib.lib` + `require("meriyah" | "astring")` + `jsc.default(...)`, sửa lỗi `Dynamic require of "meriyah" is not supported` trên Deno 2.9+, bổ sung polyfill `structuredClone` cho QuickJS, tự động chuyển dự phòng từ Deno sang QuickJS tích hợp và nhúng sẵn `ejs 0.9.0` đã xác thực mã băm vào mã nguồn để không phụ thuộc tải mạng lần đầu.
 - **Tăng tốc `yt-dlp` và mở luồng Adaptive DASH EDL**:
   - Bỏ bước khởi chạy lạnh `yt-dlp --version` khi xác thực trực tiếp được tệp thực thi trên đĩa hoặc trong `PATH`.
   - Trích xuất trực tiếp dung lượng byte chính xác từ tham số `&clen=` đã ký trên URL `googlevideo.com`, loại bỏ 2 lượt thăm dò `probe_len()` (`Range: bytes=0-0`) chặn đầu trên cả video và audio.
@@ -12,7 +12,20 @@
 - **Sửa lỗi đứt luồng phát & tăng độ ổn định**:
   - Sửa lỗi phân loại `hls_only` cho video VOD chỉ có playlist `.m3u8` (tránh rơi nhầm vào Adaptive EDL `/s/{id}` gây `HTTP 502 Bad Gateway`) và tái sử dụng cache VOD master playlist trong `hls_variants()`.
   - Nối chuỗi dự phòng tự động sang `yt-dlp` cho tất cả các chế độ client (`TV`, `visionOS`, `Android VR`).
-  - Ngắt lỗi sớm trên proxy khi nhận `HTTP 403` (sau `FRESH_URL_WAIT`) hoặc `404`/`410` thay vì chờ thêm 12.5 giây backoff, và sửa lỗi tùy chọn `demuxer-lavf-o` có dấu phẩy làm hỏng lệnh `loadfile` của `libmpv`.
+  - Ngắt lỗi sớm trên proxy khi nhận `HTTP 403` (sau `FRESH_URL_WAIT`) hoặc `404`/`410` thay vì chờ thêm 12.5 giây backoff, đặt lại bộ đếm stall khi luồng tiếp tục tải, và sửa lỗi tùy chọn `demuxer-lavf-o` có dấu phẩy làm hỏng lệnh `loadfile` của `libmpv`.
+
+### Bảo mật & Quyền riêng tư
+- **Bảo vệ cấu hình khi nhập bản sao lưu**: Ngăn tệp backup JSON ghi đè các trường nhạy cảm của máy chủ (`ytdlp_path`, `ffmpeg_path`, `external_player`, `proxy`, `sponsorblock_server`, `download_dir`, `offline_dir`, `sb_user_id`) và giới hạn dung lượng đọc tối đa 64 MiB.
+- **Chống rò rỉ proxy (fail-closed)**: Khóa kết nối fail-closed khi cấu hình proxy không hợp lệ; chặn chuyển hướng `302` trực tiếp qua proxy cục bộ khi đang dùng proxy; định tuyến xem trước livestream và kiểm tra kết nối mạng qua đúng proxy và cấu hình IPv4 của ứng dụng.
+- **Mã hóa phiên đăng nhập & phân quyền tệp**: Bảo vệ OAuth token và web session bằng **Windows DPAPI** (tương thích ngược với dữ liệu cũ), áp dụng quyền riêng tư (`0o600`/`0o700`) cho thư mục dữ liệu kể cả chế độ di động (portable) trên Unix, và tự động xóa tệp cookie tạm bằng RAII.
+- **Chế độ Ẩn danh độc lập theo tab & ẩn metadata hệ thống**: Cô lập trạng thái ẩn danh cho từng tab/phiên phát, ẩn tiêu đề và ảnh bìa video trên Windows SMTC và Linux MPRIS, đồng thời dọn sạch cache stream và ảnh bìa khi bật/tắt Ẩn danh hoặc thoát ứng dụng.
+- **Chống SSRF, path traversal & thực thi lệnh không an toàn**: Chuẩn hóa ID tệp (`safe_file_id`) khi lưu ảnh chụp màn hình, thumbnail offline và ảnh bìa MPRIS; xác thực URL từ xa và giới hạn tải ảnh 10 MiB; kiểm tra chặt tên miền `googlevideo.com`, giới hạn 128 kết nối đồng thời và 16 KiB tiêu đề trên proxy cục bộ; áp whitelist giao thức `http,tcp` loopback cho `ffmpeg` nhận diện nhạc; chỉ nhận thư mục tuyệt đối và đuôi `.exe` khi tìm công cụ trên `PATH` Windows; mở liên kết/thư mục trên luồng nền và escape đường dẫn trong `packaging/linux/install.sh`.
+
+### Sửa lỗi, Ổn định & Hiệu năng
+- **Sửa lỗi treo cửa sổ (`Not Responding`) khi chuyển Ứng dụng phát**: Khắc phục lỗi tự deadlock trên khóa `PLAYLISTS` trong luồng tải trước HLS (`prefetch_opening`), tách thao tác xóa bảng stream đang phát ra khỏi việc chuyển `Playback client` để không làm đứt video đang xem, và đưa `clear_cache()` ra ngoài khóa ghi cài đặt.
+- **An toàn `libmpv`, khay hệ thống & đa tab/đa cửa sổ**: Giải phóng đầy đủ handle, render context và luồng `libmpv` khi khởi tạo lỗi sớm; sửa lỗi thiếu biểu tượng khay hệ thống Windows (`LoadIconW`) kèm `LR_SHARED`; hỗ trợ báo cáo lịch sử xem song song cho nhiều tab độc lập; theo dõi hiển thị theo từng cửa sổ cho chống tắt màn hình (`idle_inhibit`); tuần tự hóa làm mới OAuth token; thêm giới hạn thời gian (timeout) cho các tiến trình con (`yt-dlp`, `ffmpeg`, `tar`, runtime JS); xác minh tên tiến trình và giới hạn kết nối IPC `streamtube://`, kèm checkpoint SQLite WAL trước khi chuyển Wayland → X11.
+- **Khắc phục lỗi logic cốt lõi**: Bảo vệ danh sách video bên trong playlist hệ thống (*Xem sau*) khi gọi xóa; nhận diện trình phát ngoài theo tên tệp thực thi thay vì đường dẫn thư mục cha; hủy `yt-dlp` và xóa phụ đề kèm theo khi xóa video offline; sửa phân tích thẻ RSS (ranh giới thẻ, thẻ tự đóng, thứ tự unescape `&amp;`) và chống tràn số thời lượng; chuyển chụp ảnh màn hình sang luồng nền có xác nhận tệp đã ghi; cập nhật `FFmpeg` nguyên tử kèm dọn thư mục tạm; escape ký tự đại diện `LIKE` trong lịch sử tìm kiếm.
+- **Tối ưu luồng giao diện & SQLite**: Đưa `Mpv::drop` và cập nhật biểu tượng menu Linux ra luồng nền; thay luồng nền UI không giới hạn bằng worker pool 24 luồng có bắt panic; thêm chỉ mục SQLite cho lịch sử xem và gộp transaction hàng loạt khi nhập dữ liệu/nạp bảng tin; bỏ clone `segments` mỗi nhịp phát, giới hạn bộ nhớ `Watched`, tối ưu khóa `LruImageCache` và tránh `Box::leak` lặp lại; kiểm tra dung lượng đĩa nền bằng `df -Pk` tương thích POSIX; bỏ qua ghi registry/shortcut khi chạy ở chế độ di động (portable).
 
 ### Giao diện, Hiệu ứng & Cài đặt
 - **Hệ thống chuyển động GPU đa nền tảng**: Thiết kế lại ngăn kéo menu trượt kiểu YouTube web và toàn bộ hiệu ứng chuyển cảnh chạy qua GPU (không gây giật bố cục lưới trên Windows, Linux Wayland và X11) với 4 chế độ tùy chọn trong Cài đặt (*Tiêu chuẩn*, *Uyển chuyển*, *Tối giản*, *Tắt*).
@@ -23,10 +36,11 @@
   - Khắc phục menu dịch nhanh góc trên bị đè lên biểu tượng quả địa cầu; hiển thị nổi không bị khung che và tự cuộn tới mục đang chọn ở tất cả các menu thả xuống trong Cài đặt.
   - Cập nhật cài đặt phím tắt đầy đủ và tinh chỉnh các giá trị mặc định tối ưu (*Khôi phục trạng thái trước khi tắt*, *Ẩn thanh tab khi chỉ có 1 tab*, *Bật trình phát thu nhỏ khi cuộn trang*, *Hiển thị tiêu đề trong trình phát*, *Bật xem offline mặc định ở 720p*).
 
-### Kiểm định QA, Ngôn ngữ & Kiểm thử
-- **Hoàn tất rà soát QA toàn diện (`NEW-01` → `SYS-05`)**: Xử lý toàn bộ các lỗi logic, hồi quy giao diện và đồng bộ bản dịch phát hiện qua kiểm định mã nguồn.
+### Kiểm định QA, Ngôn ngữ, Đóng gói & Kiểm thử
+- **Hoàn tất rà soát QA & kiểm toán mã nguồn toàn diện**: Xử lý trọn vẹn bộ kiểm định QA (`NEW-01` → `SYS-05`) cùng 38 phát hiện kiểm toán bảo mật, logic, đồng thời và hiệu năng.
 - **Đồng bộ 16 ngôn ngữ**: Đồng bộ trọn vẹn **1.248 khóa** giao diện trên cả 15 tệp bản dịch và tiếng Anh (`0` thiếu, `0` thừa, `0` lỗi tham số).
-- **Kiểm thử tự động**: Bổ sung unit test cho bộ giải `ejs 0.9+`, phân tích `clen=`, phân loại `hls_only`, tải trước song song `prefetch_adaptive_opening` và tùy chọn `libmpv` (**295/295** unit test đạt + xác thực trực tiếp trên Deno 2.9.10 & QuickJS).
+- **Cập nhật CI & gói phát hành**: Hỗ trợ tag `HuynhBioPatch-*` trong workflow phát hành GitHub Actions và cập nhật đồng bộ liên kết kho lưu trữ `HuynhBio/Stream-Tube-Desktop` trong gói Linux, bộ cài Windows và userscript.
+- **Kiểm thử tự động**: Bổ sung unit test cho bộ giải `ejs 0.9+`, phân tích `clen=`, phân loại `hls_only`, tải trước song song `prefetch_adaptive_opening`, tùy chọn `libmpv`, các bản vá bảo mật và chống deadlock (**305/305** unit test đạt, `0` lỗi, `0` cảnh báo).
 
 ---
 

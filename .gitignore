@@ -23,3 +23,6 @@ Android/StreamTube-Android/local.properties
 Android/StreamTube-Android/keystore/
 
 .vs/
+
+# Graphify local knowledge graph & rules
+/graphify-out/
