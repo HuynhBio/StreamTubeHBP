@@ -3092,12 +3092,16 @@ impl Render for WatchPage {
             });
         let page_id = cx.entity_id();
         let page_clip = cx.global::<crate::ui::slot::PageClip>().for_window(window);
+        let is_bento = p.style == store::UiStyle::Bento;
+        let bento_inner_radius = (p.metrics.radius_shell.to_pixels(window.rem_size()) - px(1.)).max(px(0.));
         let player_box = div()
             .relative()
-            .w(if theater { vp.width } else { primary_w })
+            .when(theater, |d| d.w_full())
+            .when(!theater, |d| d.w(primary_w))
             .h(player_h)
             .flex_none()
             .when(theater, |d| d.bg(black()))
+            .when(theater && is_bento, |d| d.rounded_t(bento_inner_radius).overflow_hidden())
             .when(!theater, |d| d.rounded(p.metrics.radius_card).overflow_hidden())
             .when(full_height, |d| d.w_full().h_full())
             .when_some(glow, |d, color| {

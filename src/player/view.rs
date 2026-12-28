@@ -802,15 +802,29 @@ impl Render for PlayerView {
 
         // ── video surface ──
         // A card's overflow_hidden clips to a rectangle in GPUI, so the player rounds its
-        // own corners: all four on the watch page, the top two in the mini player (its
-        // title sits below), none when it fills the window.
-        let round_all = !mini && !self.pip && !ui.fullscreen && !ui.windowed && !settings.theater_mode;
-        // Match the active UiStyle's card radius; the mini player's video sits inside its 1px border.
-        let card_radius = pal(cx).metrics.radius_card.to_pixels(window.rem_size());
-        let radius = if mini { (card_radius - px(1.)).max(px(0.)) } else { card_radius };
+        // own corners: all four on the watch page (and in Bento windowed mode, where
+        // page_area is a rounded shell card), the top two in the mini player and Bento
+        // theater mode (where the player sits flush against the rounded top of page_area),
+        // and none in fullscreen, PiP, or non-Bento edge-to-edge modes.
+        let p_cur = pal(cx);
+        let is_bento = p_cur.style == crate::store::UiStyle::Bento;
+        let card_radius = p_cur.metrics.radius_card.to_pixels(window.rem_size());
+        let shell_inner = (p_cur.metrics.radius_shell.to_pixels(window.rem_size()) - px(1.)).max(px(0.));
+        let bento_theater = !mini && !self.pip && !ui.fullscreen && !ui.windowed && settings.theater_mode && is_bento;
+        let bento_windowed = !mini && !self.pip && !ui.fullscreen && ui.windowed && is_bento;
+        let round_all = (!mini && !self.pip && !ui.fullscreen && !ui.windowed && !settings.theater_mode) || bento_windowed;
+        let round_top = mini || bento_theater;
+        // Match the active UiStyle's card/shell radius; mini & Bento shell players sit inside a 1px border.
+        let radius = if mini {
+            (card_radius - px(1.)).max(px(0.))
+        } else if bento_theater || bento_windowed {
+            shell_inner
+        } else {
+            card_radius
+        };
         let corners = if round_all {
             Corners::all(radius)
-        } else if mini {
+        } else if round_top {
             Corners { top_left: radius, top_right: radius, bottom_left: px(0.), bottom_right: px(0.) }
         } else {
             Corners::default()
@@ -818,7 +832,7 @@ impl Render for PlayerView {
         let surface = div()
             .absolute()
             .inset_0()
-            .when(mini, |d| d.rounded_t(radius))
+            .when(round_top, |d| d.rounded_t(radius))
             .when(round_all, |d| d.rounded(radius))
             .bg(black())
             .child(
@@ -914,7 +928,14 @@ impl Render for PlayerView {
                 .size_full(),
             )
             .when_some(short_cover, |d, v| {
-                d.child(img(v.thumbnail.clone()).absolute().size_full().object_fit(ObjectFit::Cover))
+                d.child(
+                    img(v.thumbnail.clone())
+                        .absolute()
+                        .size_full()
+                        .when(round_top, |d| d.rounded_t(radius))
+                        .when(round_all, |d| d.rounded(radius))
+                        .object_fit(ObjectFit::Cover),
+                )
             })
             .when(audio_only, |d| {
                 d.when_some(video.as_ref().map(|v| v.thumbnail.clone()), |d, t| {
@@ -952,7 +973,7 @@ impl Render for PlayerView {
             .relative()
             .size_full()
             .overflow_hidden()
-            .when(mini, |d| d.rounded_t(radius))
+            .when(round_top, |d| d.rounded_t(radius))
             .when(round_all, |d| d.rounded(radius))
             // mouse wheel = volume in the mini player and picture-in-picture
             .when(mini || self.pip, |d| {
@@ -1319,7 +1340,7 @@ impl Render for PlayerView {
             let overlay = div()
                 .absolute()
                 .inset_0()
-                .when(mini, |d| d.rounded_t(radius))
+                .when(round_top, |d| d.rounded_t(radius))
                 .when(round_all, |d| d.rounded(radius))
                 .overflow_hidden()
                 .when(!thumb.is_empty(), |d| {
@@ -1328,7 +1349,7 @@ impl Render for PlayerView {
                             .absolute()
                             .inset_0()
                             .size_full()
-                            .when(mini, |d| d.rounded_t(radius))
+                            .when(round_top, |d| d.rounded_t(radius))
                             .when(round_all, |d| d.rounded(radius))
                             .object_fit(ObjectFit::Cover),
                     )
@@ -1385,7 +1406,7 @@ impl Render for PlayerView {
                     .justify_center()
                     .gap_3()
                     .p_6()
-                    .when(mini, |d| d.rounded_t(radius))
+                    .when(round_top, |d| d.rounded_t(radius))
                     .when(round_all, |d| d.rounded(radius))
                     .bg(hsla(0., 0., 0., 0.85))
                     .child(icon("circle-alert").size_10().text_color(white()))
@@ -1901,7 +1922,7 @@ impl Render for PlayerView {
                     .gap_0p5()
                     .when(fs, |d| d.px_6().pt_5().pb_12())
                     .when(!fs, |d| d.px_5().pt_4().pb_10())
-                    .when(!ui.fullscreen && !ui.windowed && !st.theater_mode, |d| d.rounded_t(pal(cx).metrics.radius_card))
+                    .when(round_all || round_top, |d| d.rounded_t(radius))
                     .bg(linear_gradient(
                         180.,
                         linear_color_stop(hsla(0., 0., 0., shade), 0.),
@@ -3451,7 +3472,16 @@ impl PlayerView {
             .px_3()
             .pt(px(36.))
             // only where the video itself has rounded corners (#377)
-            .when(!self.pip && !ui.fullscreen && !ui.windowed && !st.theater_mode, |d| d.rounded_b(pal(cx).metrics.radius_card))
+            .when_some(
+                if !self.pip && !ui.fullscreen && !ui.windowed && !st.theater_mode {
+                    Some(p.metrics.radius_card.to_pixels(window.rem_size()))
+                } else if !self.pip && !ui.fullscreen && ui.windowed && p.style == store::UiStyle::Bento {
+                    Some((p.metrics.radius_shell.to_pixels(window.rem_size()) - px(1.)).max(px(0.)))
+                } else {
+                    None
+                },
+                |d, r| d.rounded_b(r),
+            )
             .bg(linear_gradient(
                 0.,
                 linear_color_stop(
