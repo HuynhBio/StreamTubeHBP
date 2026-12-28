@@ -185,7 +185,7 @@ fn record_live_and_upcoming(
         }
         out
     };
-    let sig = |list: &[VideoItem]| -> Vec<(String, Option<String>)> {
+    let sig = |list: &[VideoItem]| -> Vec<(String, Option<gpui_kit::SharedString>)> {
         list.iter().map(|v| (v.id.clone(), v.views_text.clone())).collect()
     };
     let now = crate::api::json::now();
@@ -404,8 +404,8 @@ pub(crate) fn compute_channel_status(
             if live_fresh && !st.is_live {
                 st.is_live = true;
                 st.live_video_id = Some(v.id.clone());
-                st.live_title = (!v.title.is_empty()).then(|| v.title.clone());
-                st.live_viewers = v.views_text.clone().filter(|s| !s.is_empty());
+                st.live_title = (!v.title.is_empty()).then(|| v.title.to_string());
+                st.live_viewers = v.views_text.as_deref().filter(|s| !s.is_empty()).map(str::to_string);
             }
             continue;
         }
@@ -426,7 +426,7 @@ pub(crate) fn compute_channel_status(
                 };
                 if sooner {
                     st.upcoming_video_id = Some(v.id.clone());
-                    st.upcoming_title = (!v.title.is_empty()).then(|| v.title.clone());
+                    st.upcoming_title = (!v.title.is_empty()).then(|| v.title.to_string());
                     st.upcoming_ts = up_ts;
                 }
                 continue;
@@ -625,8 +625,8 @@ pub fn channel_statuses() -> HashMap<String, ChannelStatus> {
                 Some(v) => {
                     st.is_live = true;
                     st.live_video_id = (!v.id.is_empty()).then(|| v.id.clone()).or(st.live_video_id.take());
-                    st.live_title = (!v.title.is_empty()).then(|| v.title.clone()).or(st.live_title.take());
-                    st.live_viewers = v.views_text.clone().filter(|s| !s.is_empty()).or(st.live_viewers.take());
+                    st.live_title = (!v.title.is_empty()).then(|| v.title.to_string()).or(st.live_title.take());
+                    st.live_viewers = v.views_text.as_deref().filter(|s| !s.is_empty()).map(str::to_string).or(st.live_viewers.take());
                 }
                 None if check.authoritative => {
                     st.is_live = false;
@@ -893,7 +893,7 @@ fn fetch_channel(sub: &Subscription, full: bool, shorts: bool, live: bool) -> Op
                                     return None;
                                 }
                                 if v.channel_name.is_empty() {
-                                    v.channel_name = sub.name.clone();
+                                    v.channel_name = sub.name.clone().into();
                                 }
                                 v.channel_id.get_or_insert(sub.channel_id.clone());
                                 // shorts lack dates; place them by fetch time ordering (never overwrite upcoming videos)
@@ -925,7 +925,7 @@ fn fetch_channel(sub: &Subscription, full: bool, shorts: bool, live: bool) -> Op
     }
     for v in out.iter_mut() {
         if v.channel_name.is_empty() {
-            v.channel_name = sub.name.clone();
+            v.channel_name = sub.name.clone().into();
         }
         v.channel_id.get_or_insert(sub.channel_id.clone());
         if v.channel_avatar.is_none() {
@@ -1035,7 +1035,7 @@ pub fn scan_channel_activity(progress: impl Fn(usize, usize) + Send + Sync + 'st
                         {
                             newest_short.published_ts = Some(ts);
                             if newest_short.views_text.is_none() {
-                                newest_short.views_text = vw;
+                                newest_short.views_text = vw.map(Into::into);
                             }
                         }
                         if newest_short.published_ts.is_some() {
@@ -1044,7 +1044,7 @@ pub fn scan_channel_activity(progress: impl Fn(usize, usize) + Send + Sync + 'st
                     }
                     for v in vids.iter_mut() {
                         if v.channel_name.is_empty() {
-                            v.channel_name = sub.name.clone();
+                            v.channel_name = sub.name.clone().into();
                         }
                         v.channel_id.get_or_insert(sub.channel_id.clone());
                         if v.channel_avatar.is_none() {
@@ -1080,7 +1080,7 @@ mod channel_status_tests {
     fn video(id: &str, age_secs: i64, now: i64) -> VideoItem {
         VideoItem {
             id: id.to_string(),
-            title: format!("Title {id}"),
+            title: format!("Title {id}").into(),
             published_ts: Some(now - age_secs),
             ..Default::default()
         }

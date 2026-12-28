@@ -373,7 +373,7 @@ fn open_window_with_tab(
         apply_theme(Some(window), cx);
         let tab = transferred.take().unwrap_or_else(|| TransferredTab::fresh(Route::Home, false));
         let app = cx.new(|cx| AppView::new_in_window(window, tab, false, cx));
-        cx.new(|_| Shell::new(app))
+        cx.new(|cx| Shell::new(app, cx))
     });
     // Notify existing windows (deferred so calling this from inside an `AppView`
     // callback such as `Ctrl+N` in `on_key` never re-enters that `AppView`).
@@ -688,12 +688,29 @@ fn sanitize_session_route(route: &Route) -> Option<Route> {
     }
 }
 
+fn last_session_file() -> std::path::PathBuf {
+    store::data_dir().join("last_session.json")
+}
+
 /// Loads the saved tab session from before shutdown (excluding Settings and Incognito tabs),
 /// falling back to the legacy single `last_route` entry if present.
 fn load_last_session() -> Option<SavedSession> {
+    if let Ok(raw) = std::fs::read_to_string(last_session_file())
+        && let Ok(mut session) = serde_json::from_str::<SavedSession>(&raw)
+    {
+        session.tabs.retain(|t| !matches!(t.route, Route::Settings));
+        if !session.tabs.is_empty() {
+            session.active_tab = session.active_tab.min(session.tabs.len() - 1);
+            return Some(session);
+        }
+    }
+    if !store::db_ready() && !store::data_dir().join("streamtube.db").exists() {
+        return None;
+    }
     if let Some(raw) = store::kv_get("last_session")
         && let Ok(mut session) = serde_json::from_str::<SavedSession>(&raw)
     {
+        let _ = std::fs::write(last_session_file(), &raw);
         session.tabs.retain(|t| !matches!(t.route, Route::Settings));
         if !session.tabs.is_empty() {
             session.active_tab = session.active_tab.min(session.tabs.len() - 1);
@@ -1361,7 +1378,6 @@ pub fn open_menu(pos: Point<Pixels>, items: Vec<MenuItem>, window: &mut Window, 
     cx.set_global(OpenSubmenu(None));
     cx.set_global(MenuWindow(Some(window.window_handle())));
     cx.set_global(OpenMenu(Some((pos, MenuContent::Items(items)))));
-    cx.refresh_windows();
 }
 
 /// Opens the video's right-click menu, styled like youtube.com's player menu.
@@ -1370,7 +1386,6 @@ pub fn open_player_menu(pos: Point<Pixels>, items: Vec<MenuItem>, window: &mut W
     cx.set_global(OpenSubmenu(None));
     cx.set_global(MenuWindow(Some(window.window_handle())));
     cx.set_global(OpenMenu(Some((pos, MenuContent::Player(items)))));
-    cx.refresh_windows();
 }
 
 /// Whether `window` draws the open menu: the one it was opened in, or the main
@@ -2241,17 +2256,75 @@ pub fn translate_selection(text: String, window: &mut Window, cx: &mut App) {
     }
 }
 
+/// Thin sibling overlay for context menus and submenus so opening/hovering menus
+/// never invalidates the cached `AppView` shell.
+struct MenuOverlay {
+    _subs: [Subscription; 3],
+}
+
+impl MenuOverlay {
+    fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            _subs: [
+                cx.observe_global::<OpenMenu>(|_, cx| cx.notify()),
+                cx.observe_global::<OpenSubmenu>(|_, cx| cx.notify()),
+                cx.observe_global::<Pal>(|_, cx| cx.notify()),
+            ],
+        }
+    }
+}
+
+impl Render for MenuOverlay {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().children(menu_element(window, cx))
+    }
+}
+
+/// Thin sibling overlay for toasts so showing/dismissing notifications never
+/// invalidates the cached `AppView` shell.
+struct ToastOverlay {
+    _subs: [Subscription; 2],
+}
+
+impl ToastOverlay {
+    fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            _subs: [
+                cx.observe_global::<Toasts>(|_, cx| cx.notify()),
+                cx.observe_global::<Pal>(|_, cx| cx.notify()),
+            ],
+        }
+    }
+}
+
+impl Render for ToastOverlay {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_toasts = cx.try_global::<Toasts>().is_some_and(|t| !t.items.is_empty());
+        if !has_toasts {
+            return div().into_any_element();
+        }
+        deferred(render_toasts_element(cx)).with_priority(5).into_any_element()
+    }
+}
+
 /// The window's root. GPUI renders the root view on every frame it draws, and a
-/// view that notifies dirties all views above it, so the players live here, beside
-/// the (cached) `AppView` instead of inside it: a video frame re-renders this thin
-/// view and the player, while the page, sidebar and top bar are reused as drawn.
+/// view that notifies dirties all views above it, so the players and transient
+/// overlays live here, beside the (cached) `AppView` instead of inside it: a video
+/// frame or menu/toast update re-renders only this thin view and the target child,
+/// while the page, sidebar and top bar are reused as drawn.
 pub struct Shell {
     app: Entity<AppView>,
+    menu_overlay: Entity<MenuOverlay>,
+    toast_overlay: Entity<ToastOverlay>,
 }
 
 impl Shell {
-    pub fn new(app: Entity<AppView>) -> Self {
-        Self { app }
+    pub fn new(app: Entity<AppView>, cx: &mut Context<Self>) -> Self {
+        Self {
+            app,
+            menu_overlay: cx.new(MenuOverlay::new),
+            toast_overlay: cx.new(ToastOverlay::new),
+        }
     }
 }
 
@@ -2434,6 +2507,8 @@ impl Render for Shell {
             .children(preview)
             .children(mini)
             .children(drag_overlay)
+            .child(self.menu_overlay.clone())
+            .child(self.toast_overlay.clone())
     }
 }
 
@@ -2496,7 +2571,7 @@ pub struct AppView {
     /// bounded cache for every thumbnail and avatar in this window
     images: Entity<crate::ui::image_cache::LruImageCache>,
     /// sidebar lists read from the database, refreshed when `store::generation` moves
-    sidebar_cache: Option<SidebarData>,
+    sidebar_cache: Option<std::sync::Arc<SidebarData>>,
     last_bounds_save: std::time::Instant,
     /// Tracks whether this window is currently reported visible by the OS/compositor.
     window_visible: bool,
@@ -2621,7 +2696,7 @@ impl AppView {
         // a finished video leaves the mini player, unless autoplay is about to play
         // the next one in it; a paused Short (left on the Shorts page) isn't shown
         let continues = player.autoplay_next.is_some() && store::settings_snapshot().autoplay_next;
-        player.video.as_ref().filter(|v| (!player.eof || continues) && !(v.is_short && player.paused))
+        player.video.as_deref().filter(|v| (!player.eof || continues) && !(v.is_short && player.paused))
     }
 
     /// When a video ends while another page is open, the next one plays in the mini
@@ -2741,7 +2816,10 @@ impl AppView {
         let active_tab = saved_active.unwrap_or_else(|| saved_tabs.len().saturating_sub(1));
         let session = SavedSession { tabs: saved_tabs, active_tab };
         if let Ok(json) = serde_json::to_string(&session) {
-            store::kv_set("last_session", &json);
+            let _ = std::fs::write(last_session_file(), &json);
+            if store::db_ready() {
+                store::kv_set("last_session", &json);
+            }
         }
     }
 
@@ -2863,17 +2941,22 @@ impl AppView {
         let initial_incognito = initial.incognito;
         let window_id = window.window_handle().window_id();
         register_window(window, cx.entity().downgrade(), cx);
+        let db_ready = store::db_ready();
+        let saved_sidebar_open = if db_ready {
+            store::kv_get("sidebar_open").and_then(|s| s.parse().ok()).unwrap_or(true)
+        } else {
+            true
+        };
         if is_primary {
             crate::idle_inhibit::set_main_window(cx, window);
-            let saved_sidebar_open = store::kv_get("sidebar_open").and_then(|s| s.parse().ok()).unwrap_or(true);
             let init_style = store::settings_snapshot().ui_style;
             let sidebar_open = if init_style == store::UiStyle::Cinema { false } else { saved_sidebar_open };
             cx.set_global(UiState { sidebar_open, ..Default::default() });
             cx.set_global(OpenMenu::default());
             cx.set_global(OpenSubmenu::default());
-            crate::downloads::load_history(cx);
-            crate::offline::load_library(cx);
-            cx.set_global(crate::ui::cards::Watched(store::progress_map()));
+            cx.default_global::<crate::downloads::Downloads>();
+            crate::offline::init_watchers(cx);
+            cx.set_global(crate::ui::cards::Watched(std::collections::HashMap::new()));
         }
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search or paste a YouTube link")));
         let dialog_input = cx.new(|cx| InputState::new(window, cx));
@@ -2942,12 +3025,10 @@ impl AppView {
         // views are drawn outside it (see `Shell`) and re-render themselves per frame.
         let player_observer = Self::observe_current_player(&p, cx);
         // The shell is a cached view: it re-renders when it or a view inside it notifies,
-        // and when one of the globals it draws from changes.
+        // and when one of the globals it draws from changes. (Menus and toasts live in
+        // thin sibling overlays inside `Shell` so they never invalidate `AppView`.)
         subs.push(cx.observe_global::<Pal>(|_, cx| cx.notify()));
         subs.push(cx.observe_global::<UiState>(|_, cx| cx.notify()));
-        subs.push(cx.observe_global::<OpenMenu>(|_, cx| cx.notify()));
-        subs.push(cx.observe_global::<OpenSubmenu>(|_, cx| cx.notify()));
-        subs.push(cx.observe_global::<Toasts>(|_, cx| cx.notify()));
         subs.push(cx.observe_global::<crate::downloads::Downloads>(|_, cx| cx.notify()));
         subs.push(cx.observe_global::<crate::offline::OfflineLibrary>(|_, cx| cx.notify()));
         subs.push(cx.observe_global::<crate::offline::NetworkStatus>(|_, cx| cx.notify()));
@@ -3065,7 +3146,9 @@ impl AppView {
         }
         window.set_window_title(&format!("{} - Stream Tube", start.title()));
         if is_primary {
-            super::history::refresh_current(cx, false);
+            if db_ready {
+                super::history::refresh_current(cx, false);
+            }
             cx.spawn(async move |this, cx| loop {
                 cx.background_executor().timer(super::history::REFRESH_INTERVAL).await;
                 if this.update(cx, |_, cx| super::history::refresh_current(cx, false)).is_err() {
@@ -3083,7 +3166,7 @@ impl AppView {
         if is_primary {
             // keep the local subscription list (sidebar, local feed) in step with the
             // account: immediately when it's empty, otherwise once a day
-            if crate::api::auth::signed_in() {
+            if db_ready && crate::api::auth::signed_in() {
                 cx.spawn(async move |_, _| {
                     let _ = blocking(crate::api::auth::sync_search_history).await;
                 }).detach();
@@ -3118,7 +3201,7 @@ impl AppView {
             })
             .detach();
         }
-        let pinned_routes: Vec<Route> = if is_primary {
+        let pinned_routes: Vec<Route> = if is_primary && db_ready {
             store::kv_get("pinned_tabs")
                 .and_then(|s| serde_json::from_str(&s).ok())
                 .unwrap_or_default()
@@ -3165,7 +3248,7 @@ impl AppView {
             ignore_search_change: false,
             mini_view,
             music_bar,
-            mini_geom: load_mini_geom(),
+            mini_geom: if db_ready { load_mini_geom() } else { (MINI_DEFAULT_RIGHT, MINI_DEFAULT_BOTTOM, 400.0) },
             mini_visible: false,
             mini_anim_gen: 0,
             watch_mini_page: None,
@@ -3217,7 +3300,7 @@ impl AppView {
             space_down: false,
             _subs: subs,
             last_ui_style: store::settings_snapshot().ui_style,
-            saved_sidebar_open: store::kv_get("sidebar_open").and_then(|s| s.parse().ok()).unwrap_or(true),
+            saved_sidebar_open,
         }
     }
 
@@ -4607,7 +4690,7 @@ impl AppView {
         match route {
             Route::Watch { id, .. } => {
                 let playing = |p: &Entity<Player>| {
-                    p.read(cx).video.as_ref().filter(|v| &v.id == id && !v.title.is_empty()).map(|v| v.title.clone())
+                    p.read(cx).video.as_ref().filter(|v| &v.id == id && !v.title.is_empty()).map(|v| v.title.to_string())
                 };
                 let title = playing(&player(cx)).or_else(|| tab_player.and_then(playing));
                 if let Some(title) = &title {
@@ -5273,7 +5356,7 @@ impl AppView {
         }
         for j in jobs.iter().take(50) {
             let id = j.id;
-            let title = if j.video.title.is_empty() { j.video.id.clone() } else { j.video.title.clone() };
+            let title: SharedString = if j.video.title.is_empty() { j.video.id.clone().into() } else { j.video.title.clone() };
             let (line, color, running) = match &j.status {
                 JobStatus::Queued => (t("Waiting…").to_string(), p.text2, true),
                 JobStatus::Running => (format!("{:.0}%{}", j.progress * 100.0, j.detail.split("at").nth(1).map(|s| format!(", {}", s.trim())).unwrap_or_default()), p.text2, true),
@@ -5757,9 +5840,9 @@ impl AppView {
                         self.leave_to_mini_player(window, cx);
                     } else if let Some(v) = p.read(cx).video.clone() {
                         let route = if v.is_short && !settings.shorts_in_player {
-                            Route::Shorts(Some(v.id))
+                            Route::Shorts(Some(v.id.clone()))
                         } else {
-                            Route::Watch { id: v.id, playlist: None, start: None }
+                            Route::Watch { id: v.id.clone(), playlist: None, start: None }
                         };
                         self.go(route, window, cx);
                     }
@@ -6530,21 +6613,29 @@ impl AppView {
 
     /// The sidebar's lists, read from the database only after something was written
     /// (the sidebar is drawn on every shell render).
-    fn sidebar_data(&mut self) -> SidebarData {
+    fn sidebar_data(&mut self) -> std::sync::Arc<SidebarData> {
+        if !store::db_ready() {
+            return std::sync::Arc::new(SidebarData {
+                key: (0, 0),
+                playlists: Vec::new(),
+                subs: Vec::new(),
+                statuses: Default::default(),
+            });
+        }
         let key = (store::generation(), crate::feed::status_generation());
         match &self.sidebar_cache {
-            Some(c) if c.key == key => c.clone(),
+            Some(c) if c.key == key => std::sync::Arc::clone(c),
             _ => {
                 let mut subs = store::subscriptions();
                 let statuses = crate::feed::channel_statuses();
                 crate::feed::sort_subscriptions_by_status(&mut subs, &statuses);
-                let d = SidebarData {
+                let d = std::sync::Arc::new(SidebarData {
                     key,
                     playlists: store::playlists().into_iter().filter(|p| p.protected).collect(),
                     subs,
                     statuses,
-                };
-                self.sidebar_cache = Some(d.clone());
+                });
+                self.sidebar_cache = Some(std::sync::Arc::clone(&d));
                 d
             }
         }
@@ -6732,8 +6823,7 @@ impl AppView {
                 .h_full()
                 .px_1()
                 .pt_2()
-                .bg(p.surface_1)
-                .when(!is_bento, |d| d.border_r_1().border_color(p.border_subtle))
+                .when(!is_bento, |d| d.bg(p.surface_1).border_r_1().border_color(p.border_subtle))
                 .child(rail("r-home", "house", "Home", Route::Home, route == Route::Home, None, cx))
                 .when(!s.hide_shorts, |d| d.child(rail("r-shorts", "zap", "Shorts", Route::Shorts(None), matches!(route, Route::Shorts(_)), None, cx)))
                 .child(rail("r-subs", "tv", "Subscriptions", Route::Subscriptions, route == Route::Subscriptions, subs_dot, cx))
@@ -6799,26 +6889,25 @@ impl AppView {
             .px_2()
             .pt_2()
             .pb_4()
-            .bg(p.surface_1)
-            .when(!is_bento, |d| d.border_r_1().border_color(p.border_subtle))
+            .when(!is_bento, |d| d.bg(p.surface_1).border_r_1().border_color(p.border_subtle))
             .overflow_y_scroll()
             .child(entry("s-home", "house", "Home", Route::Home, route == Route::Home, cx))
             .when(!s.hide_shorts, |d| d.child(entry("s-shorts", "zap", "Shorts", Route::Shorts(None), matches!(route, Route::Shorts(_)), cx)))
             .child(entry("s-subs", "tv", "Subscriptions", Route::Subscriptions, route == Route::Subscriptions, cx))
             .child(sep())
             .child(Self::bind_sidebar_nav(
-                heading("You").id("s-you").cursor_pointer().rounded_lg().h(rems(2.375)).hover(move |s| s.bg(p.hover)).child(icon("chevron-right").size_4().text_color(p.text)),
+                heading("You").id("s-you").cursor_pointer().rounded(p.metrics.radius_control).h(rems(2.375)).hover(move |s| s.bg(p.hover)).child(icon("chevron-right").size_4().text_color(p.text)),
                 Route::Library,
                 None,
                 cx,
             ))
             .child(entry("s-hist", "history", "History", Route::History, route == Route::History, cx))
             .child(entry("s-pl", "list-video", "Playlists", Route::Library, route == Route::Library, cx));
-        let SidebarData { playlists, subs, statuses, .. } = if incognito {
-            SidebarData { key: (0, 0), playlists: Vec::new(), subs: Vec::new(), statuses: Default::default() }
-        } else {
-            self.sidebar_data()
-        };
+        let sidebar_data = (!incognito).then(|| self.sidebar_data());
+        let empty_statuses = std::collections::HashMap::new();
+        let playlists = sidebar_data.as_deref().map_or(&[][..], |d| d.playlists.as_slice());
+        let subs = sidebar_data.as_deref().map_or(&[][..], |d| d.subs.as_slice());
+        let statuses = sidebar_data.as_deref().map_or(&empty_statuses, |d| &d.statuses);
         let account = !incognito && self.yt_playlist_session.is_some();
         let favorites = self.yt_playlists.as_deref().and_then(account_favorites);
         for pl in playlists {
@@ -6956,7 +7045,7 @@ impl AppView {
                         .gap_4()
                         .px_3()
                         .h(px(38.))
-                        .rounded_lg()
+                        .rounded(p.metrics.radius_control)
                         .cursor_pointer()
                         .text_sm()
                         .text_color(p.text)
@@ -7019,7 +7108,7 @@ impl AppView {
                     .gap_4()
                     .px_3()
                     .h(px(38.))
-                    .rounded_lg()
+                    .rounded(p.metrics.radius_control)
                     .cursor_pointer()
                     .text_sm()
                     .text_color(p.text)
@@ -7572,10 +7661,6 @@ impl AppView {
             store::kv_set("mini_geom", &format!("{r:.0},{b:.0},{w:.0}"));
         }
         cx.notify();
-    }
-
-    fn render_menu(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        menu_element(window, cx)
     }
 
     fn render_dialog(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -8261,52 +8346,39 @@ impl AppView {
         )
     }
 
-    fn render_toasts(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = pal(cx);
-        let toasts = cx.try_global::<Toasts>().map(|t| t.items.clone()).unwrap_or_default();
-        div()
-            .absolute()
-            .left_4()
-            .bottom_4()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .children(toasts.into_iter().map(|t| {
-                let anim_id = SharedString::from(format!("toast-in-{}", t.id));
-                let el = div()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .px_4()
-                    .py_3()
-                    .rounded(p.metrics.radius_control)
-                    .bg(p.surface_overlay)
-                    .border_1()
-                    .border_color(p.border_strong)
-                    .text_sm()
-                    .text_color(p.text_primary)
-                    .shadow_xl()
-                    .child(t.text.clone())
-                    .when_some(t.action.clone(), |d, (label, f)| {
-                        let id = t.id;
-                        d.child(
-                            div()
-                                .id(SharedString::from(format!("toast-{id}")))
-                                .text_color(p.accent)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .cursor_pointer()
-                                .child(label)
-                                .on_click(move |_, window, cx| {
-                                    f(window, cx);
-                                    cx.default_global::<Toasts>().items.retain(|x| x.id != id);
-                                    cx.refresh_windows();
-                                }),
-                        )
-                    })
-                    .children(t.extra.clone().into_iter().enumerate().map(|(i, (label, f))| {
-                        let id = t.id;
+}
+
+fn render_toasts_element(cx: &App) -> impl IntoElement {
+    let p = pal(cx);
+    let toasts = cx.try_global::<Toasts>().map(|t| t.items.clone()).unwrap_or_default();
+    div()
+        .absolute()
+        .left_4()
+        .bottom_4()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .children(toasts.into_iter().map(|t| {
+            let anim_id = SharedString::from(format!("toast-in-{}", t.id));
+            let el = div()
+                .flex()
+                .items_center()
+                .gap_4()
+                .px_4()
+                .py_3()
+                .rounded(p.metrics.radius_control)
+                .bg(p.surface_overlay)
+                .border_1()
+                .border_color(p.border_strong)
+                .text_sm()
+                .text_color(p.text_primary)
+                .shadow_xl()
+                .child(t.text.clone())
+                .when_some(t.action.clone(), |d, (label, f)| {
+                    let id = t.id;
+                    d.child(
                         div()
-                            .id(SharedString::from(format!("toast-{id}-{i}")))
+                            .id(SharedString::from(format!("toast-{id}")))
                             .text_color(p.accent)
                             .font_weight(FontWeight::SEMIBOLD)
                             .cursor_pointer()
@@ -8314,12 +8386,24 @@ impl AppView {
                             .on_click(move |_, window, cx| {
                                 f(window, cx);
                                 cx.default_global::<Toasts>().items.retain(|x| x.id != id);
-                                cx.refresh_windows();
-                            })
-                    }));
-                crate::ui::motion::toast_in(anim_id, el)
-            }))
-    }
+                            }),
+                    )
+                })
+                .children(t.extra.clone().into_iter().enumerate().map(|(i, (label, f))| {
+                    let id = t.id;
+                    div()
+                        .id(SharedString::from(format!("toast-{id}-{i}")))
+                        .text_color(p.accent)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .cursor_pointer()
+                        .child(label)
+                        .on_click(move |_, window, cx| {
+                            f(window, cx);
+                            cx.default_global::<Toasts>().items.retain(|x| x.id != id);
+                        })
+                }));
+            crate::ui::motion::toast_in(anim_id, el)
+        }))
 }
 
 impl Render for AppView {
@@ -8502,16 +8586,22 @@ impl Render for AppView {
                     div()
                         .absolute()
                         .top_0()
-                        .left_0()
+                        .when(is_bento && !fullscreen, |d| d.left(p.metrics.radius_shell).right(p.metrics.radius_shell))
+                        .when(!(is_bento && !fullscreen), |d| d.left_0().right_0())
                         .h(px(3.))
-                        .bg(accent)
-                        .with_animation(
-                            SharedString::from(format!("page-bar-{}", self.page.entity_id())),
-                            Animation::new(std::time::Duration::from_millis(650)),
-                            |d, t| {
-                                let grow = ease_out_quint()((t / 0.7).min(1.0));
-                                d.w(relative(grow)).opacity(if t < 0.7 { 1.0 } else { 1.0 - (t - 0.7) / 0.3 })
-                            },
+                        .child(
+                            div()
+                                .h_full()
+                                .when(is_bento && !fullscreen, |d| d.rounded_full())
+                                .bg(accent)
+                                .with_animation(
+                                    SharedString::from(format!("page-bar-{}", self.page.entity_id())),
+                                    Animation::new(std::time::Duration::from_millis(650)),
+                                    |d, t| {
+                                        let grow = ease_out_quint()((t / 0.7).min(1.0));
+                                        d.w(relative(grow)).opacity(if t < 0.7 { 1.0 } else { 1.0 - (t - 0.7) / 0.3 })
+                                    },
+                                ),
                         ),
                 )
             });
@@ -8522,6 +8612,7 @@ impl Render for AppView {
                 d.rounded(p.metrics.radius_shell)
                     .border_1()
                     .border_color(p.border_subtle)
+                    .overflow_hidden()
             });
         if fullscreen {
             self.mini_visible = false;
@@ -8537,6 +8628,7 @@ impl Render for AppView {
                         div()
                             .flex_none()
                             .h_full()
+                            .bg(p.surface_1)
                             .rounded(p.metrics.radius_shell)
                             .border_1()
                             .border_color(p.border_subtle)
@@ -8628,7 +8720,7 @@ impl Render for AppView {
             root = root.children(self.render_drawer(window, cx).map(deferred));
         }
         root = root.children(self.render_dl_panel(cx)).children(self.render_translate_popup(cx));
-        root = root.children(self.render_menu(window, cx)).children(self.render_dialog(cx)).child(deferred(self.render_toasts(cx)).with_priority(5));
+        root = root.children(self.render_dialog(cx));
         root
     }
 }
@@ -8738,6 +8830,7 @@ fn window_controls(maximized: bool, cx: &App) -> impl IntoElement {
             .text_color(p.text_primary)
             .window_control_area(area)
             .child(control_rect(area))
+            .when(close && p.style == store::UiStyle::Bento, |d| d.rounded_r(p.metrics.radius_shell))
             .when(close, |d| d.hover(|s| s.bg(rgb(0xc42b1c)).text_color(white())))
             .when(!close, move |d| d.hover(move |s| s.bg(p.surface_3)))
             .child(icon(icon_name).size_4().text_color(p.text_primary))
@@ -8874,6 +8967,202 @@ pub fn refresh_all_pages(cx: &mut App) {
     }
     app.update(cx, |_, cx| cx.notify());
     cx.refresh_windows();
+}
+
+/// Returns all live `AppView` entities across open main windows.
+fn all_app_views(cx: &App) -> Vec<Entity<AppView>> {
+    if let Some(reg) = cx.try_global::<WindowRegistry>() {
+        let apps: Vec<Entity<AppView>> = reg.windows.iter().filter_map(|(_, _, w)| w.upgrade()).collect();
+        if !apps.is_empty() {
+            return apps;
+        }
+    }
+    cx.try_global::<AppHandle>()
+        .and_then(|h| h.0.upgrade())
+        .into_iter()
+        .collect()
+}
+
+/// Notifies only the currently visible page entity in each open window (leaving
+/// the cached `AppView` shell, hidden history pages, and PiP untouched).
+pub(crate) fn notify_visible_pages(cx: &mut App) {
+    let ids: Vec<EntityId> = all_app_views(cx).into_iter().map(|app| app.read(cx).page.entity_id()).collect();
+    for id in ids {
+        cx.notify(id);
+    }
+}
+
+/// Notifies the currently visible page and its `AppView` shell (e.g. sidebar
+/// subscriptions or pinned favorite channels) without busting PiP or hidden pages.
+pub(crate) fn notify_visible_pages_and_shell(cx: &mut App) {
+    let targets: Vec<(EntityId, EntityId)> = all_app_views(cx)
+        .into_iter()
+        .map(|app| (app.entity_id(), app.read(cx).page.entity_id()))
+        .collect();
+    for (app_id, page_id) in targets {
+        cx.notify(page_id);
+        cx.notify(app_id);
+    }
+}
+
+/// Targeted notifications for download progress ticks and job state changes.
+pub(crate) fn notify_download_views(state_changed: bool, cx: &mut App) {
+    let mut ids = Vec::new();
+    for app in all_app_views(cx) {
+        let a = app.read(cx);
+        // Topbar download button/badge and dropdown live on AppView (self.page stays cached).
+        ids.push(app.entity_id());
+        if a.route == Route::Downloads {
+            ids.push(a.page.entity_id());
+        }
+        if state_changed {
+            ids.push(a.main_view.entity_id());
+        }
+    }
+    for id in ids {
+        cx.notify(id);
+    }
+}
+
+/// Targeted notifications while downloading/installing external tools (yt-dlp, FFmpeg).
+pub(crate) fn notify_tool_download_views(finished: bool, cx: &mut App) {
+    let mut ids = Vec::new();
+    for app in all_app_views(cx) {
+        let a = app.read(cx);
+        if a.route == Route::Settings || (finished && a.route == Route::Downloads) {
+            ids.push(a.page.entity_id());
+        }
+    }
+    for id in ids {
+        cx.notify(id);
+    }
+}
+
+/// Targeted notifications for offline library progress ticks and state changes.
+pub(crate) fn notify_offline_views(state_changed: bool, cx: &mut App) {
+    let mut ids = Vec::new();
+    for app in all_app_views(cx) {
+        let a = app.read(cx);
+        if state_changed {
+            ids.push(app.entity_id());
+            ids.push(a.page.entity_id());
+            ids.push(a.main_view.entity_id());
+        } else if a.route == Route::Offline {
+            ids.push(a.page.entity_id());
+        }
+    }
+    for id in ids {
+        cx.notify(id);
+    }
+}
+
+/// Runs non-critical startup I/O off the UI thread after the window has opened:
+/// SQLite initialization + `PRAGMA quick_check(1)`, download history, offline
+/// library disk scan, watch progress map, and deferred UI preferences.
+pub fn start_deferred_startup(app: Entity<AppView>, cx: &mut App) {
+    let weak_app = app.downgrade();
+    let db_was_ready = store::db_ready();
+    cx.spawn(async move |cx| {
+        let data = cx
+            .background_executor()
+            .spawn(async move {
+                store::init();
+                crate::perf::mark("store deferred");
+                let downloads = crate::downloads::read_saved_history();
+                let offline = crate::offline::scan_saved_library();
+                let watched = store::progress_map();
+                let sidebar_open = (!db_was_ready)
+                    .then(|| store::kv_get("sidebar_open").and_then(|s| s.parse::<bool>().ok()))
+                    .flatten();
+                let pinned_routes: Vec<Route> = if !db_was_ready {
+                    store::kv_get("pinned_tabs")
+                        .and_then(|s| serde_json::from_str(&s).ok())
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let mini_geom = (!db_was_ready).then(load_mini_geom);
+                let signed_in = !db_was_ready && crate::api::auth::signed_in();
+                let needs_sub_sync = signed_in && {
+                    let last = store::kv_get("subs_synced_at").and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+                    store::subscriptions().is_empty() || crate::api::json::now() - last > 24 * 3600
+                };
+                (downloads, offline, watched, sidebar_open, pinned_routes, mini_geom, signed_in, needs_sub_sync)
+            })
+            .await;
+
+        let (downloads, offline, watched, sidebar_open, pinned_routes, mini_geom, signed_in, needs_sub_sync) = data;
+        cx.update(|cx| {
+            if let Some(saved) = downloads {
+                crate::downloads::apply_saved_history(saved, cx);
+            }
+            crate::offline::apply_loaded_library(offline, cx);
+            if !watched.is_empty() {
+                let map = &mut cx.default_global::<crate::ui::cards::Watched>().0;
+                for (id, pos) in watched {
+                    map.entry(id).or_insert(pos);
+                }
+            }
+            if let Some(app) = weak_app.upgrade() {
+                app.update(cx, |this, cx| {
+                    if let Some(saved) = sidebar_open {
+                        this.saved_sidebar_open = saved;
+                        if store::settings_snapshot().ui_style != store::UiStyle::Cinema {
+                            cx.global_mut::<UiState>().sidebar_open = saved;
+                            this.sidebar_width.set(if saved { EXPANDED_SIDEBAR_WIDTH } else { COLLAPSED_SIDEBAR_WIDTH });
+                        }
+                    }
+                    if let Some(geom) = mini_geom {
+                        this.mini_geom = geom;
+                    }
+                    if !pinned_routes.is_empty() && !this.tabs.iter().any(|t| t.pinned) {
+                        let room = MAX_TABS.saturating_sub(this.tabs.len());
+                        let mut pinned_tabs = Vec::with_capacity(pinned_routes.len().min(room));
+                        for r in pinned_routes.into_iter().take(room) {
+                            pinned_tabs.push(Tab::new(this.next_tab_id, r, true));
+                            this.next_tab_id += 1;
+                        }
+                        let inserted = pinned_tabs.len();
+                        if inserted > 0 {
+                            pinned_tabs.append(&mut this.tabs);
+                            this.tabs = pinned_tabs;
+                            this.active_tab += inserted;
+                        }
+                    }
+                    this.sidebar_cache = None;
+                    cx.notify();
+                });
+            }
+            if !db_was_ready {
+                super::history::refresh_current(cx, false);
+                if signed_in {
+                    cx.spawn(async move |_| {
+                        let _ = blocking(crate::api::auth::sync_search_history).await;
+                    })
+                    .detach();
+                }
+                if needs_sub_sync {
+                    let weak_sync = weak_app.clone();
+                    cx.spawn(async move |cx| {
+                        let res = blocking(crate::api::auth::sync_subscriptions).await;
+                        if res.is_ok() {
+                            store::kv_set("subs_synced_at", &crate::api::json::now().to_string());
+                            let _ = blocking(|| crate::feed::refresh_channel_statuses(true)).await;
+                        }
+                        cx.update(|cx| {
+                            if let Some(app) = weak_sync.upgrade() {
+                                app.update(cx, |_, cx| cx.notify());
+                            }
+                        });
+                    })
+                    .detach();
+                }
+            }
+            crate::ui::app_icon::apply(cx);
+            refresh_all_pages(cx);
+        });
+    })
+    .detach();
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9396,14 +9685,12 @@ pub(crate) fn menu_element(window: &Window, cx: &App) -> Option<AnyElement> {
                             if *hovered {
                                 let anchor = submenu_anchor_for_row(i, window);
                                 cx.set_global(OpenSubmenu(Some((i, anchor, sub.clone()))));
-                                cx.refresh_windows();
                             }
                         });
                 } else {
                     row = row.on_hover(|hovered, _, cx| {
                         if *hovered && cx.try_global::<OpenSubmenu>().and_then(|s| s.0.as_ref()).is_some() {
                             cx.set_global(OpenSubmenu(None));
-                            cx.refresh_windows();
                         }
                     });
                 }
@@ -9412,7 +9699,6 @@ pub(crate) fn menu_element(window: &Window, cx: &App) -> Option<AnyElement> {
                         cx.set_global(OpenMenu(None));
                         cx.set_global(OpenSubmenu(None));
                         act(window, cx);
-                        cx.refresh_windows();
                     });
                 }
                 elements.push(row.into_any_element());
@@ -9475,7 +9761,6 @@ pub(crate) fn menu_element(window: &Window, cx: &App) -> Option<AnyElement> {
                                         cx.set_global(OpenMenu(None));
                                         cx.set_global(OpenSubmenu(None));
                                         act(window, cx);
-                                        cx.refresh_windows();
                                     })
                                     .into_any_element(),
                             );
@@ -9509,7 +9794,6 @@ pub(crate) fn menu_element(window: &Window, cx: &App) -> Option<AnyElement> {
                                 .on_mouse_down_out(|_, _, cx| {
                                     cx.set_global(OpenMenu(None));
                                     cx.set_global(OpenSubmenu(None));
-                                    cx.refresh_windows();
                                 })
                                 .child(body),
                         ),
@@ -9570,14 +9854,12 @@ fn player_menu(
                     if *hovered {
                         let anchor = submenu_anchor_for_row(i, window);
                         cx.set_global(OpenSubmenu(Some((i, anchor, sub.clone()))));
-                        cx.refresh_windows();
                     }
                 });
         } else {
             row = row.on_hover(|hovered, _, cx| {
                 if *hovered && cx.try_global::<OpenSubmenu>().and_then(|s| s.0.as_ref()).is_some() {
                     cx.set_global(OpenSubmenu(None));
-                    cx.refresh_windows();
                 }
             });
         }
@@ -9586,7 +9868,6 @@ fn player_menu(
                 cx.set_global(OpenMenu(None));
                 cx.set_global(OpenSubmenu(None));
                 act(window, cx);
-                cx.refresh_windows();
             });
         }
         div()
@@ -9629,7 +9910,6 @@ fn player_menu(
                                 cx.set_global(OpenMenu(None));
                                 cx.set_global(OpenSubmenu(None));
                                 act(window, cx);
-                                cx.refresh_windows();
                             })
                     })),
             ),
@@ -9655,7 +9935,6 @@ fn player_menu(
                         .on_mouse_down_out(|_, _, cx| {
                             cx.set_global(OpenMenu(None));
                             cx.set_global(OpenSubmenu(None));
-                            cx.refresh_windows();
                         })
                         .children(rows),
                 ),

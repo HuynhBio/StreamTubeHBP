@@ -33,7 +33,7 @@ struct LiveChat {
     /// message keys manually toggled for on-demand translation when auto-translate is off
     manual_translated: HashSet<String>,
     input: Entity<InputState>,
-    scroll: ScrollHandle,
+    scroll: ListState,
     _input_sub: Subscription,
 }
 
@@ -87,11 +87,12 @@ pub struct WatchPage {
     replies: HashMap<String, Load<ReplyList>>,
     related_more_loading: bool,
     related_last_load_y: Option<Pixels>,
+    related_top_y: std::rc::Rc<std::cell::Cell<f32>>,
     scroll: ScrollHandle,
     local_playlist: Option<(i64, String, Vec<VideoItem>)>,
     /// the queue list; it opens scrolled to the video playing (each video is a
     /// new page, so its scroll position isn't kept)
-    queue_scroll: ScrollHandle,
+    queue_scroll: UniformListScrollHandle,
     queue_scrolled_to: Option<usize>,
     queue_scroll_pending: bool,
     chat: Option<LiveChat>,
@@ -147,7 +148,14 @@ impl WatchPage {
     #[cfg(test)]
     pub(crate) fn chat_layout(&self) -> Option<(Bounds<Pixels>, Point<Pixels>, usize, Pixels)> {
         let chat = self.chat.as_ref()?;
-        (!chat.messages.is_empty()).then(|| (chat.scroll.bounds(), chat.scroll.max_offset(), chat.messages.len(), chat.scroll.offset().y))
+        (!chat.messages.is_empty()).then(|| {
+            (
+                chat.scroll.viewport_bounds(),
+                chat.scroll.max_offset_for_scrollbar(),
+                chat.messages.len(),
+                chat.scroll.scroll_px_offset_for_scrollbar().y,
+            )
+        })
     }
 
     pub(crate) fn scroll_to_top(&mut self) {
@@ -185,7 +193,7 @@ impl WatchPage {
         }
         let playing = pl.read(cx).video.as_ref().map(|v| v.id.clone());
         if playing.as_deref() != Some(id.as_str()) {
-            let stub = VideoItem { id: id.clone(), thumbnail: innertube::default_thumb(&id), ..Default::default() };
+            let stub = VideoItem { id: id.clone(), thumbnail: innertube::default_thumb(&id).into(), ..Default::default() };
             pl.update(cx, |p, cx| {
                 // keep queue if this video is in it
                 if p.queue_pos.and_then(|pos| p.queue.get(pos)).is_some_and(|v| v.id == id) {
@@ -209,10 +217,10 @@ impl WatchPage {
             pl.update(cx, |p, _| p.seek_to(t));
         }
         let (queue_scroll, queue_scrolled_to) = {
-            let scroll = ScrollHandle::new();
+            let scroll = UniformListScrollHandle::new();
             let restored = pl.update(cx, |p, _| p.take_queue_scroll().map(|y| (y, p.queue_pos)));
             if let Some((y, pos)) = restored {
-                scroll.set_offset(point(px(0.), y));
+                scroll.0.borrow().base_handle.set_offset(point(px(0.), y));
                 (scroll, pos)
             } else {
                 (scroll, None)
@@ -247,6 +255,7 @@ impl WatchPage {
             replies: HashMap::new(),
             related_more_loading: false,
             related_last_load_y: None,
+            related_top_y: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             scroll: ScrollHandle::new(),
             local_playlist,
             queue_scroll,
@@ -298,7 +307,7 @@ impl WatchPage {
             in_flight: HashSet::new(),
             manual_translated: HashSet::new(),
             input,
-            scroll: ScrollHandle::new(),
+            scroll: ListState::new(0, ListAlignment::Bottom, px(200.)),
             _input_sub: sub,
         });
     }
@@ -327,8 +336,8 @@ impl WatchPage {
                             w.views_text = vw.clone();
                             let id_cur = this.id.clone();
                             this.player.update(cx, |p, cx| {
-                                if let Some(v) = p.video.as_mut().filter(|v| v.id == id_cur) {
-                                    v.views_text = Some(vw);
+                                if let Some(v) = p.video.as_mut().filter(|v| v.id == id_cur).map(std::sync::Arc::make_mut) {
+                                    v.views_text = Some(vw.into());
                                     cx.notify();
                                 }
                             });
@@ -365,11 +374,7 @@ impl WatchPage {
                         if chat.generation != generation {
                             return false;
                         }
-                        let at_bottom = {
-                            let off: f32 = (-chat.scroll.offset().y).into();
-                            let max: f32 = chat.scroll.max_offset().y.into();
-                            max <= 0.0 || off >= max - 40.0
-                        };
+                        let at_bottom = chat.scroll.is_scrolled_to_end().unwrap_or(true);
                         let go = match res {
                             Ok(b) => {
                                 chat.error = None;
@@ -398,8 +403,9 @@ impl WatchPage {
                                 true
                             }
                         };
+                        chat.scroll.reset(chat.messages.len());
                         if at_bottom {
-                            chat.scroll.scroll_to_bottom();
+                            chat.scroll.scroll_to_end();
                         }
                         cx.notify();
                         go
@@ -664,147 +670,168 @@ impl WatchPage {
         if chat.hidden {
             return Some(panel.into_any_element());
         }
-        let mut list = div()
-            .id("chat-list")
-            .when(height.is_some(), |d| d.flex_1().min_h_0())
-            .when(height.is_none(), |d| d.h(px(440.)))
-            .overflow_y_scroll()
-            .track_scroll(&chat.scroll)
-            .flex()
-            .flex_col()
-            .gap_1()
-            .px_3()
-            .py_2();
-        if chat.messages.is_empty() {
+        let list_el: AnyElement = if chat.messages.is_empty() {
             let status = chat.error.as_deref().unwrap_or("Loading chat…");
-            list = list.child(div().py_6().flex().justify_center().text_sm().text_color(p.text2).child(translate(status).to_string()));
-        }
-        let chat_settings = store::settings_snapshot();
-        let net_online = !crate::offline::is_network_offline();
-        let chat_bilingual = chat_settings.chat_bilingual;
-        let (chat_target_code, chat_target_raw) = crate::api::translate::configured_chat_target();
-        let chat_target_name = translate(chat_target_raw).to_string();
-        let chat_engine = chat_settings.chat_translate_engine.clone();
-        for (i, m) in chat.messages.iter().enumerate() {
-            let name_color = match m.role {
-                ChatRole::Owner => rgb(0xffd600).into(),
-                ChatRole::Moderator => rgb(0x5e84f1).into(),
-                ChatRole::Member => rgb(0x2ba640).into(),
-                ChatRole::Viewer => p.text2,
-            };
-            let msg_key = if m.id.is_empty() { i.to_string() } else { m.id.clone() };
-            let src = m.text.trim();
-            let can_tr = net_online && crate::api::translate::is_translatable(src);
-            let manual_on = net_online && chat.manual_translated.contains(&msg_key);
-            let tr_key = (src.to_string(), chat_target_code, chat_engine.clone());
-            let loading_tr = manual_on && chat.in_flight.contains(&tr_key);
-            let translated = if manual_on {
-                chat.translations
-                    .get(&tr_key)
-                    .filter(|tr| !tr.trim().is_empty() && !tr.trim().eq_ignore_ascii_case(src))
-                    .cloned()
-            } else {
-                None
-            };
-            let msg_body = if let Some(tr) = translated {
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(
-                        selectable_text(SharedString::from(format!("chat-mt-{msg_key}-{chat_target_code}")), tr)
-                            .text_color(p.text),
-                    )
-                    .when(chat_bilingual, |d| {
-                        d.child(
-                            selectable_text(SharedString::from(format!("chat-m-{msg_key}")), m.text.clone())
-                                .text_xs()
-                                .text_color(p.text2),
-                        )
-                    })
-                    .into_any_element()
-            } else {
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(selectable_text(SharedString::from(format!("chat-m-{msg_key}")), m.text.clone()).text_color(p.text))
-                    .when(loading_tr, |d| {
-                        d.child(div().text_xs().text_color(p.text3).child(translate("Translating…")))
-                    })
-                    .into_any_element()
-            };
-            let mut row = div()
-                .group("chat-row")
-                .w_full()
-                .min_w_0()
-                .flex()
-                .items_start()
-                .gap_2()
-                .py_1()
-                .child(avatar(m.author_photo.as_deref(), px(24.), &m.author, cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_sm()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_1()
-                                .items_center()
-                                .child(selectable_text(SharedString::from(format!("chat-a-{msg_key}")), m.author.clone()).text_color(name_color).font_weight(FontWeight::MEDIUM))
-                                .when(m.role == ChatRole::Moderator, |d| d.child(icon("wrench").size_3().text_color(name_color)))
-                                .when(m.verified, |d| d.child(icon("circle-check").size_3().text_color(p.text2)))
-                                .when_some(m.paid.clone(), |d, a| d.child(div().px_1p5().rounded_md().bg(rgb(0xe62117)).text_color(white()).text_xs().font_weight(FontWeight::BOLD).child(a))),
-                        )
-                        .child(msg_body),
-                )
-                .when(can_tr, |d| {
-                    let mk = msg_key.clone();
-                    let txt = m.text.clone();
-                    let tip = if manual_on {
-                        translate("See original").to_string()
-                    } else {
-                        tf!("Translate to {0}", chat_target_name)
-                    };
-                    d.child(
-                        div()
-                            .id(SharedString::from(format!("chat-tr1-{msg_key}")))
-                            .flex_none()
-                            .size_6()
-                            .rounded_md()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .when(!manual_on, |b| b.invisible().group_hover("chat-row", |s| s.visible()))
-                            .hover(move |s| s.bg(p.hover))
-                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                            .child(
-                                icon(if loading_tr { "loader-circle" } else { "globe" })
-                                    .size_3p5()
-                                    .text_color(if manual_on { p.link } else { p.text2 }),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.toggle_chat_message_translate(mk.clone(), txt.clone(), cx);
-                            })),
-                    )
-                });
-            if m.paid.is_some() {
-                row = row.px_2().rounded_lg().bg(p.hover);
+            div()
+                .id("chat-list")
+                .when(height.is_some(), |d| d.flex_1().min_h_0())
+                .when(height.is_none(), |d| d.h(px(440.)))
+                .px_3()
+                .py_2()
+                .child(div().py_6().flex().justify_center().text_sm().text_color(p.text2).child(translate(status).to_string()))
+                .into_any_element()
+        } else {
+            let chat_settings = store::settings_snapshot();
+            let net_online = !crate::offline::is_network_offline();
+            let chat_bilingual = chat_settings.chat_bilingual;
+            let (chat_target_code, chat_target_raw) = crate::api::translate::configured_chat_target();
+            let chat_target_name = translate(chat_target_raw).to_string();
+            let chat_engine = chat_settings.chat_translate_engine.clone();
+            let has_error = chat.error.is_some();
+            let chat_err = chat.error.clone();
+            let total_rows = chat.messages.len() + usize::from(has_error);
+            if chat.scroll.item_count() != total_rows {
+                let at_bottom = chat.scroll.is_scrolled_to_end().unwrap_or(true);
+                chat.scroll.reset(total_rows);
+                if at_bottom {
+                    chat.scroll.scroll_to_end();
+                }
             }
-            list = list.child(row);
-        }
-        if let (Some(e), false) = (&chat.error, chat.messages.is_empty()) {
-            list = list.child(div().py_2().text_xs().text_color(p.text3).child(translate(e).to_string()));
-        }
+            let messages = Arc::new(chat.messages.clone());
+            let manual_translated = Arc::new(chat.manual_translated.clone());
+            let in_flight = Arc::new(chat.in_flight.clone());
+            let translations = Arc::new(chat.translations.clone());
+            let entity = cx.entity().downgrade();
+            list(chat.scroll.clone(), move |i, _, cx| {
+                let p = pal(cx);
+                if i >= messages.len() {
+                    let e = chat_err.as_deref().unwrap_or_default();
+                    return div().px_3().py_2().text_xs().text_color(p.text3).child(translate(e).to_string()).into_any_element();
+                }
+                let m = &messages[i];
+                let name_color = match m.role {
+                    ChatRole::Owner => rgb(0xffd600).into(),
+                    ChatRole::Moderator => rgb(0x5e84f1).into(),
+                    ChatRole::Member => rgb(0x2ba640).into(),
+                    ChatRole::Viewer => p.text2,
+                };
+                let msg_key = if m.id.is_empty() { i.to_string() } else { m.id.clone() };
+                let src = m.text.trim();
+                let can_tr = net_online && crate::api::translate::is_translatable(src);
+                let manual_on = net_online && manual_translated.contains(&msg_key);
+                let tr_key = (src.to_string(), chat_target_code, chat_engine.clone());
+                let loading_tr = manual_on && in_flight.contains(&tr_key);
+                let translated = if manual_on {
+                    translations
+                        .get(&tr_key)
+                        .filter(|tr| !tr.trim().is_empty() && !tr.trim().eq_ignore_ascii_case(src))
+                        .cloned()
+                } else {
+                    None
+                };
+                let msg_body = if let Some(tr) = translated {
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            selectable_text(SharedString::from(format!("chat-mt-{msg_key}-{chat_target_code}")), tr)
+                                .text_color(p.text),
+                        )
+                        .when(chat_bilingual, |d| {
+                            d.child(
+                                selectable_text(SharedString::from(format!("chat-m-{msg_key}")), m.text.clone())
+                                    .text_xs()
+                                    .text_color(p.text2),
+                            )
+                        })
+                        .into_any_element()
+                } else {
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(selectable_text(SharedString::from(format!("chat-m-{msg_key}")), m.text.clone()).text_color(p.text))
+                        .when(loading_tr, |d| {
+                            d.child(div().text_xs().text_color(p.text3).child(translate("Translating…")))
+                        })
+                        .into_any_element()
+                };
+                let mut row = div()
+                    .group("chat-row")
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child(avatar(m.author_photo.as_deref(), px(24.), &m.author, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_1()
+                                    .items_center()
+                                    .child(selectable_text(SharedString::from(format!("chat-a-{msg_key}")), m.author.clone()).text_color(name_color).font_weight(FontWeight::MEDIUM))
+                                    .when(m.role == ChatRole::Moderator, |d| d.child(icon("wrench").size_3().text_color(name_color)))
+                                    .when(m.verified, |d| d.child(icon("circle-check").size_3().text_color(p.text2)))
+                                    .when_some(m.paid.clone(), |d, a| d.child(div().px_1p5().rounded_md().bg(rgb(0xe62117)).text_color(white()).text_xs().font_weight(FontWeight::BOLD).child(a))),
+                            )
+                            .child(msg_body),
+                    )
+                    .when(can_tr, |d| {
+                        let mk = msg_key.clone();
+                        let txt = m.text.clone();
+                        let tip = if manual_on {
+                            translate("See original").to_string()
+                        } else {
+                            tf!("Translate to {0}", chat_target_name)
+                        };
+                        let entity = entity.clone();
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("chat-tr1-{msg_key}")))
+                                .flex_none()
+                                .size_6()
+                                .rounded_md()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .when(!manual_on, |b| b.invisible().group_hover("chat-row", |s| s.visible()))
+                                .hover(move |s| s.bg(p.hover))
+                                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                                .child(
+                                    icon(if loading_tr { "loader-circle" } else { "globe" })
+                                        .size_3p5()
+                                        .text_color(if manual_on { p.link } else { p.text2 }),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    let _ = entity.update(cx, |this, cx| this.toggle_chat_message_translate(mk.clone(), txt.to_string(), cx));
+                                }),
+                        )
+                    });
+                if m.paid.is_some() {
+                    row = row.mx_1().px_2().rounded_lg().bg(p.hover);
+                }
+                row.into_any_element()
+            })
+            .when(height.is_some(), |d| d.flex_1().min_h_0().w_full())
+            .when(height.is_none(), |d| d.h(px(440.)).w_full())
+            .py_2()
+            .into_any_element()
+        };
         let signed_in = crate::api::auth::signed_in() || crate::api::web::connected();
         let chat_placeholder = if crate::incognito::active() {
             "Turn off Incognito to chat"
@@ -834,7 +861,7 @@ impl WatchPage {
         // Beside the player the panel is as tall as it, so the wrapper must take the room
         // left between the header and the input (flex, shrinkable): as a plain block it
         // grew to every message, the list never scrolled and pushed the input away (#529).
-        let wrap = nested_scroll("chat-wrap", list).when(height.is_some(), |d| d.flex().flex_col().flex_1().min_h_0());
+        let wrap = nested_scroll("chat-wrap", list_el).when(height.is_some(), |d| d.flex().flex_col().flex_1().min_h_0());
         panel = panel.child(wrap).child(input_row);
         Some(panel.into_any_element())
     }
@@ -847,7 +874,7 @@ impl WatchPage {
             .collect();
         WatchInfo {
             id: video.id.clone(),
-            title: video.title.clone(),
+            title: video.title.to_string(),
             views_text: translate("Offline").to_string(),
             date_text: String::new(),
             description: path.to_string(),
@@ -904,13 +931,13 @@ impl WatchPage {
                         let heatmap = w.heatmap.clone();
                         let full = VideoItem {
                             id: w.id.clone(),
-                            title: w.title.clone(),
+                            title: w.title.clone().into(),
                             channel_name: w.channel.name.clone(),
                             channel_id: Some(w.channel.id.clone()).filter(|c| !c.is_empty()),
                             channel_avatar: w.channel.avatar.clone(),
-                            thumbnail: innertube::default_thumb(&w.id),
-                            views_text: Some(w.views_text.clone()),
-                            published_text: Some(w.date_text.clone()),
+                            thumbnail: innertube::default_thumb(&w.id).into(),
+                            views_text: Some(w.views_text.clone().into()),
+                            published_text: Some(w.date_text.clone().into()),
                             is_live: w.is_live,
                             is_premiere: w.is_premiere,
                             ..Default::default()
@@ -943,11 +970,12 @@ impl WatchPage {
                                     false
                                 };
                                 v.duration_secs = dur.or(Some(p.duration as u64));
-                                v.duration_text = v.duration_secs.filter(|d| *d > 0).map(crate::api::json::format_duration);
+                                v.duration_text = v.duration_secs.filter(|d| *d > 0).map(|d| crate::api::json::format_duration(d).into());
                                 if p.channel_id.is_none() {
                                     p.channel_id = v.channel_id.clone();
                                 }
-                                p.video = Some(v.clone());
+                                let v = std::sync::Arc::new(v);
+                                p.video = Some(std::sync::Arc::clone(&v));
                                 store::history_add(&v);
                                 // playlist queue
                                 if let Some(wp) = &w.playlist
@@ -1229,7 +1257,7 @@ impl WatchPage {
             .unwrap_or_else(|| translate("Like").into());
         let dislikes = dislike_n.map(vote_count);
         let ratio = like_n.zip(dislike_n).filter(|(l, d)| l + d > 0).map(|(l, d)| l as f32 / (l + d) as f32);
-        let video_item = player(cx).read(cx).video.clone().unwrap_or_else(|| VideoItem { id: w.id.clone(), title: w.title.clone(), ..Default::default() });
+        let video_item = player(cx).read(cx).video.as_deref().cloned().unwrap_or_else(|| VideoItem { id: w.id.clone(), title: w.title.clone().into(), ..Default::default() });
         let cid = w.channel.id.clone();
         let ch_route = Route::Channel(cid.clone());
         let title = if s.dearrow_titles {
@@ -1417,7 +1445,7 @@ impl WatchPage {
                                             ),
                                     )
                                     .when_some(ratio, |d, r| {
-                                        d.child(div().mx_4().mt_1().h(px(2.)).rounded_full().bg(p.text3).child(div().h_full().w(relative(r)).bg(p.text)))
+                                        d.child(div().mx_4().mt_1().h(px(2.)).rounded_full().bg(p.text3).child(div().h_full().w(relative(r)).rounded_full().bg(p.text)))
                                     }),
                             )
                             .child(pill("w-share", Some("share-2"), "Share", cx).on_click(move |_, _, cx| {
@@ -2419,16 +2447,15 @@ impl WatchPage {
             .and_then(|w| w.playlist.as_ref().map(|p| p.title.clone()))
             .or(self.local_playlist.as_ref().map(|l| l.1.clone()))
             .unwrap_or_else(|| translate("Queue").into());
-        let mut list = div().id("queue-list").flex().flex_col().max_h(px(400.)).overflow_y_scroll().track_scroll(&self.queue_scroll);
-        // Wait for the first layout pass before calling scroll_to_top_of_item;
+        // Wait for the first layout pass before calling scroll_to_item;
         // GPUI only records overflow and bounds during prepaint, so an earlier
         // call is consumed without scrolling.
-        let laid_out = self.queue_scroll.bounds().size.height > px(0.);
+        let laid_out = self.queue_scroll.0.borrow().base_handle.bounds().size.height > px(0.);
         match queue_scroll_action(pos, self.queue_scrolled_to, laid_out, self.queue_scroll_pending) {
             QueueScrollAction::ScrollTo(target) => {
                 self.queue_scrolled_to = pos;
                 // a row above the current one stays visible
-                self.queue_scroll.scroll_to_top_of_item(target);
+                self.queue_scroll.scroll_to_item(target, ScrollStrategy::Top);
             }
             QueueScrollAction::DeferUntilLaidOut => {
                 self.queue_scroll_pending = true;
@@ -2440,61 +2467,72 @@ impl WatchPage {
             QueueScrollAction::None => {}
         }
         let queue_len = queue.len();
-        for (i, v) in queue.iter().enumerate() {
-            let plc = pl.clone();
-            let page = cx.entity().downgrade();
-            let mut extra = Vec::new();
-            if i > 0 {
-                let plm = pl.clone();
-                extra.push(crate::ui::app::MenuItem::new("arrow-up", translate("Move up"), move |_, cx| {
-                    plm.update(cx, |p, cx| p.move_queue_item(i, i - 1, cx));
-                }));
-            }
-            if i + 1 < queue_len {
-                let plm = pl.clone();
-                extra.push(crate::ui::app::MenuItem::new("arrow-down", translate("Move down"), move |_, cx| {
-                    plm.update(cx, |p, cx| p.move_queue_item(i, i + 1, cx));
-                }));
-            }
-            // the playing video stays: removing it would leave the queue without a position
-            if pos != Some(i) {
-                let plr = pl.clone();
-                extra.push(crate::ui::app::MenuItem::new("list-x", translate("Remove from queue"), move |_, cx| {
-                    plr.update(cx, |p, cx| {
-                        if i < p.queue.len() {
-                            p.queue.remove(i);
-                            if let Some(cur) = p.queue_pos.filter(|c| *c > i) {
-                                p.queue_pos = Some(cur - 1);
-                            }
-                            cx.notify();
-                        }
-                    })
-                }));
-            }
-            list = list.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .child(div().w_5().text_xs().text_color(p.text2).text_center().child(if pos == Some(i) { "▶".to_string() } else { (i + 1).to_string() }))
-                    .child(compact_row_with(
-                        v,
-                        pos == Some(i),
-                        Some(Arc::new(move |_, cx: &mut App| {
-                            let y = page.upgrade().map(|e| e.read(cx).queue_scroll.offset().y);
-                            plc.update(cx, |p, cx| {
-                                if let Some(y) = y {
-                                    p.save_queue_scroll(y);
+        let queue_arc = Arc::new(queue);
+        let page = cx.entity().downgrade();
+        let pl_for_list = pl.clone();
+        let list = uniform_list("queue-list", queue_len, move |range, _, cx| {
+            let p = pal(cx);
+            range
+                .map(|i| {
+                    let v = &queue_arc[i];
+                    let plc = pl_for_list.clone();
+                    let page = page.clone();
+                    let mut extra = Vec::new();
+                    if i > 0 {
+                        let plm = pl_for_list.clone();
+                        extra.push(crate::ui::app::MenuItem::new("arrow-up", translate("Move up"), move |_, cx| {
+                            plm.update(cx, |p, cx| p.move_queue_item(i, i - 1, cx));
+                        }));
+                    }
+                    if i + 1 < queue_len {
+                        let plm = pl_for_list.clone();
+                        extra.push(crate::ui::app::MenuItem::new("arrow-down", translate("Move down"), move |_, cx| {
+                            plm.update(cx, |p, cx| p.move_queue_item(i, i + 1, cx));
+                        }));
+                    }
+                    // the playing video stays: removing it would leave the queue without a position
+                    if pos != Some(i) {
+                        let plr = pl_for_list.clone();
+                        extra.push(crate::ui::app::MenuItem::new("list-x", translate("Remove from queue"), move |_, cx| {
+                            plr.update(cx, |p, cx| {
+                                if i < p.queue.len() {
+                                    p.queue.remove(i);
+                                    if let Some(cur) = p.queue_pos.filter(|c| *c > i) {
+                                        p.queue_pos = Some(cur - 1);
+                                    }
+                                    cx.notify();
                                 }
-                                p.play_queue_index(i, cx);
-                            });
-                        })),
-                        extra,
-                        cx,
-                    )),
-            );
-        }
+                            })
+                        }));
+                    }
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .child(div().w_5().text_xs().text_color(p.text2).text_center().child(if pos == Some(i) { "▶".to_string() } else { (i + 1).to_string() }))
+                        .child(compact_row_with(
+                            v,
+                            pos == Some(i),
+                            Some(Arc::new(move |_, cx: &mut App| {
+                                let y = page.upgrade().map(|e| e.read(cx).queue_scroll.0.borrow().base_handle.offset().y);
+                                plc.update(cx, |p, cx| {
+                                    if let Some(y) = y {
+                                        p.save_queue_scroll(y);
+                                    }
+                                    p.play_queue_index(i, cx);
+                                });
+                            })),
+                            extra,
+                            cx,
+                        ))
+                })
+                .collect()
+        })
+        .track_scroll(&self.queue_scroll)
+        .with_sizing_behavior(ListSizingBehavior::Infer)
+        .max_h(px(400.))
+        .w_full();
         let plc2 = pl.clone();
         let plc3 = pl.clone();
         let plc4 = pl.clone();
@@ -2527,7 +2565,7 @@ impl WatchPage {
                                 .flex_1()
                                 .min_w_0()
                                 .child(selectable_text("queue-title", title).text_base().font_weight(FontWeight::BOLD).text_color(p.text).truncate())
-                                .child(div().text_xs().text_color(p.text2).child(format!("{} / {}", pos.map(|p| p + 1).unwrap_or(0), queue.len()))),
+                                .child(div().text_xs().text_color(p.text2).child(format!("{} / {}", pos.map(|p| p + 1).unwrap_or(0), queue_len))),
                         )
                         .child(
                             div()
@@ -2587,7 +2625,7 @@ impl WatchPage {
                 .video
                 .as_ref()
                 .map(|v| (v.id.clone(), v.title.clone(), v.channel_name.clone()))
-                .unwrap_or_else(|| (self.id.clone(), String::new(), String::new()));
+                .unwrap_or_else(|| (self.id.clone(), SharedString::default(), SharedString::default()));
             (id, title, channel, r.queue.clone(), r.queue_pos, r.keyboard_feedback(), r.feedback_serial())
         };
         let width = ui.content_width.max(px(320.));
@@ -2623,7 +2661,7 @@ impl WatchPage {
             .child(pill("music-leave", Some("x"), "Leave music mode", cx).on_click(|_, _, cx| music::set(false, cx)));
         let art = if m.video {
             let w = art_w.min(art_h * (16. / 9.));
-            div().w(w).h(w * (9. / 16.)).rounded_xl().overflow_hidden().bg(black()).child(crate::ui::slot::player_slot(cx)).into_any_element()
+            div().w(w).h(w * (9. / 16.)).rounded(p.metrics.radius_card).overflow_hidden().bg(black()).child(crate::ui::slot::player_slot(cx)).into_any_element()
         } else {
             let size = art_w.min(art_h).min(px(720.));
             let pl = self.player.clone();
@@ -2669,55 +2707,64 @@ impl WatchPage {
             // the next song's page is still loading: the list it plays from is known
             .or_else(|| m.playlist_title.clone().filter(|(id, _)| self.playlist_id.as_ref() == Some(id)).map(|(_, t)| t))
             .unwrap_or_else(|| translate("Up next").to_string());
-        let mut list = div().id("music-queue").flex().flex_col().flex_1().min_h_0().overflow_y_scroll();
-        if queue.len() > 1 {
-            for (i, v) in queue.iter().enumerate() {
-                let current = pos == Some(i);
-                let pl = self.player.clone();
-                list = list.child(
-                    div()
-                        .id(("music-q", i))
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .px_2()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .when(current, |d| d.bg(p.surface2))
-                        .hover(move |s| s.bg(p.hover))
-                        .on_click(move |_, _, cx| pl.update(cx, |p, cx| p.play_queue_index(i, cx)))
-                        .child(
-                            div()
-                                .relative()
-                                .size(px(48.))
-                                .flex_none()
-                                .rounded_sm()
-                                .overflow_hidden()
-                                .bg(p.surface)
-                                .child(music::cover(&v.id, px(4.)))
-                                .when(current, |d| {
-                                    d.child(div().absolute().inset_0().bg(hsla(0., 0., 0., 0.5)).flex().items_center().justify_center().child(icon("audio-lines").size_5().text_color(white())))
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text).truncate().child(v.title.clone()))
-                                .child(div().text_sm().text_color(p.text2).truncate().child(v.channel_name.clone())),
-                        )
-                        .children(v.duration_text.clone().map(|d| div().flex_none().text_sm().text_color(p.text2).child(d))),
-                );
-            }
+        let list: AnyElement = if queue.len() > 1 {
+            let queue_arc = Arc::new(queue);
+            let pl = self.player.clone();
+            uniform_list("music-queue", queue_arc.len(), move |range, _, cx| {
+                let p = pal(cx);
+                range
+                    .map(|i| {
+                        let v = &queue_arc[i];
+                        let current = pos == Some(i);
+                        let pl = pl.clone();
+                        div()
+                            .id(("music-q", i))
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .px_2()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .when(current, |d| d.bg(p.surface2))
+                            .hover(move |s| s.bg(p.hover))
+                            .on_click(move |_, _, cx| pl.update(cx, |p, cx| p.play_queue_index(i, cx)))
+                            .child(
+                                div()
+                                    .relative()
+                                    .size(px(48.))
+                                    .flex_none()
+                                    .rounded_sm()
+                                    .overflow_hidden()
+                                    .bg(p.surface)
+                                    .child(music::cover(&v.id, px(4.)))
+                                    .when(current, |d| {
+                                        d.child(div().absolute().inset_0().bg(hsla(0., 0., 0., 0.5)).flex().items_center().justify_center().child(icon("audio-lines").size_5().text_color(white())))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text).truncate().child(v.title.clone()))
+                                    .child(div().text_sm().text_color(p.text2).truncate().child(v.channel_name.clone())),
+                            )
+                            .children(v.duration_text.clone().map(|d| div().flex_none().text_sm().text_color(p.text2).child(d)))
+                    })
+                    .collect()
+            })
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .into_any_element()
         } else if let Some(w) = self.info.ready().cloned() {
             // nothing queued: YouTube's suggestions, as autoplay would take them
-            list = list.child(self.render_related(&w, cx));
+            div().id("music-queue").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().child(self.render_related(&w, cx)).into_any_element()
         } else {
-            list = list.child(spinner(cx));
-        }
+            div().id("music-queue").flex().flex_col().flex_1().min_h_0().child(spinner(cx)).into_any_element()
+        };
         let right = div()
             .flex()
             .flex_col()
@@ -2797,10 +2844,60 @@ impl WatchPage {
                 ),
         );
         let mut shorts = Vec::new();
+        let mut visible_items: Vec<&Item> = Vec::with_capacity(w.related.len());
         for it in &w.related {
             match it {
                 Item::Video(v) if store::is_filtered(v, &s) => {}
                 Item::Video(v) if v.is_short => shorts.push(v.clone()),
+                Item::Video(_) | Item::Playlist(_) => visible_items.push(it),
+                Item::Channel(_) => {}
+            }
+        }
+        // Virtualize related items against the outer watch-page scroll viewport (matching
+        // `render_comments`) so long infinite-scrolled related lists only build visible rows.
+        const OVERSCAN_PX: f32 = 600.0;
+        const GAP_PX: f32 = 8.0;
+        let row_h = f32::from(thumb_size.height) + 8.0 + GAP_PX;
+        let scroll_bounds = self.scroll.bounds();
+        let vp_h = f32::from(scroll_bounds.size.height).max(800.0);
+        let scroll_top = (-f32::from(self.scroll.offset().y)).max(0.0);
+        let sb_origin_y = f32::from(scroll_bounds.origin.y);
+        let top_cell = self.related_top_y.clone();
+        col = col.child(
+            div()
+                .w_full()
+                .h(px(0.))
+                .child(
+                    canvas(
+                        move |b, _, _| {
+                            let abs_y = (f32::from(b.origin.y) - sb_origin_y) + scroll_top;
+                            if abs_y.is_finite() && abs_y >= 0.0 {
+                                top_cell.set(abs_y);
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .size_full(),
+                ),
+        );
+        let total = visible_items.len();
+        let (first, last, top_sp, bot_sp) = if total <= 12 {
+            (0, total, 0.0f32, 0.0f32)
+        } else {
+            let list_top = self.related_top_y.get();
+            let rel_top = (scroll_top - list_top - OVERSCAN_PX).max(0.0);
+            let rel_end = (scroll_top + vp_h + OVERSCAN_PX - list_top).max(0.0);
+            let first = ((rel_top / row_h).floor() as usize).min(total);
+            let last = ((rel_end / row_h).ceil() as usize).min(total);
+            let top_sp = (first as f32 * row_h - GAP_PX).max(0.0);
+            let bot_sp = (total.saturating_sub(last) as f32 * row_h - GAP_PX).max(0.0);
+            (first, last, top_sp, bot_sp)
+        };
+        if top_sp > 0.0 {
+            col = col.child(div().flex_none().h(px(top_sp)));
+        }
+        for it in &visible_items[first..last] {
+            match it {
                 Item::Video(v) => col = col.child(compact_row(v, thumb_size, false, None, Vec::new(), cx)),
                 Item::Playlist(pl) => {
                     let id = pl.id.clone();
@@ -2826,6 +2923,9 @@ impl WatchPage {
                 }
                 Item::Channel(_) => {}
             }
+        }
+        if bot_sp > 0.0 {
+            col = col.child(div().flex_none().h(px(bot_sp)));
         }
         if !shorts.is_empty() && !s.hide_shorts {
             col = col.child(
@@ -2998,7 +3098,7 @@ impl Render for WatchPage {
             .h(player_h)
             .flex_none()
             .when(theater, |d| d.bg(black()))
-            .when(!theater, |d| d.rounded_xl().overflow_hidden())
+            .when(!theater, |d| d.rounded(p.metrics.radius_card).overflow_hidden())
             .when(full_height, |d| d.w_full().h_full())
             .when_some(glow, |d, color| {
                 d.shadow(vec![BoxShadow { color, offset: point(px(0.), px(0.)), blur_radius: px(90.), spread_radius: px(12.), inset: false }])
@@ -3252,7 +3352,7 @@ fn channel_menu_items(channel: &ChannelItem, subscribed: bool) -> Vec<crate::ui:
             open_in_new_tab(Route::Channel(open_id.clone()), false, window, cx);
         }));
     }
-    let name = channel.name.clone();
+    let name = channel.name.to_string();
     items.push(crate::ui::app::MenuItem::new("copy", translate("Copy channel name"), move |_, cx| {
         copy_text_to_clipboard(name.clone(), cx);
     }));

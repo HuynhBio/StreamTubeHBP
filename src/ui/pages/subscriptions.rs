@@ -38,6 +38,10 @@ pub struct FeedPage {
     rows: Arc<Vec<SubscriptionRow>>,
     row_size: (Pixels, Pixels, Pixels, bool),
     loading_older: bool,
+    has_subs: bool,
+    profiles: Vec<store::Profile>,
+    meta_gen: Option<u64>,
+    meta_requested: Option<u64>,
 }
 
 impl FeedPage {
@@ -52,13 +56,46 @@ impl FeedPage {
             rows: Arc::new(Vec::new()),
             row_size: (px(0.), px(0.), px(0.), false),
             loading_older: false,
+            has_subs: true,
+            profiles: Vec::new(),
+            meta_gen: None,
+            meta_requested: None,
         };
+        if !crate::incognito::active() {
+            s.ensure_meta(cx);
+        }
         s.load_cached();
         let stale = s.feed.updated_at.map(|t| crate::api::json::now() - t > 30 * 60).unwrap_or(true);
         if !crate::incognito::active() && (crate::api::auth::signed_in() || (stale && !store::subscriptions().is_empty())) {
             s.refresh(cx);
         }
         s
+    }
+
+    fn ensure_meta(&mut self, cx: &mut Context<Self>) {
+        let generation = store::generation();
+        if self.meta_gen == Some(generation) || self.meta_requested == Some(generation) {
+            return;
+        }
+        self.meta_requested = Some(generation);
+        cx.spawn(async move |this, cx| {
+            let (has_subs, profiles) = cx
+                .background_executor()
+                .spawn(async move { (!store::subscriptions().is_empty(), store::profiles()) })
+                .await;
+            let _ = this.update(cx, |t, cx| {
+                if t.meta_requested == Some(generation) {
+                    t.meta_requested = None;
+                }
+                if t.meta_gen.is_none_or(|g| g <= generation) {
+                    t.has_subs = has_subs;
+                    t.profiles = profiles;
+                    t.meta_gen = Some(generation);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn filter(&self) -> Option<Vec<String>> {
@@ -273,7 +310,8 @@ impl Render for FeedPage {
         let kind = if s.hide_shorts && s.subscription_filter == Kind::Shorts { Kind::All } else { s.subscription_filter };
         let min_width = if kind == Kind::Shorts { 200.0 } else { 300.0 };
         let (columns, card_w) = grid_columns(width, min_width, cx);
-        if store::subscriptions().is_empty() && !crate::api::auth::signed_in() {
+        self.ensure_meta(cx);
+        if self.meta_gen.is_some() && !self.has_subs && !crate::api::auth::signed_in() {
             return div().size_full().p_6().child(
                     div()
                         .flex()
@@ -290,11 +328,10 @@ impl Render for FeedPage {
                 )
                 .into_any_element();
         }
-        let profiles = store::profiles();
         let mut bar = div().flex().items_center().gap_2().flex_wrap().child(chip("pf-all", t("All channels"), self.profile.is_none(), cx).on_click(cx.listener(|t, _, _, cx| {
             t.select_profile(None, cx);
         })));
-        for pr in &profiles {
+        for pr in &self.profiles {
             let id = pr.id;
             bar = bar.child(chip(SharedString::from(format!("pf-{id}")), pr.name.clone(), self.profile == Some(id), cx).on_click(cx.listener(move |t, _, _, cx| {
                 t.select_profile(Some(id), cx);
@@ -468,6 +505,10 @@ mod feed_selection_tests {
             rows: Arc::new(Vec::new()),
             row_size: (px(0.), px(0.), px(0.), false),
             loading_older: false,
+            has_subs: true,
+            profiles: Vec::new(),
+            meta_gen: None,
+            meta_requested: None,
         };
 
         page.receive_feed(None, feed("account"), Some(Arc::new(())), Some("cursor".into()));
@@ -564,13 +605,17 @@ fn is_channel_inactive(st: Option<&crate::feed::ChannelStatus>, cutoff_ts: i64) 
 
 pub struct ChannelsPage {
     filter: Entity<InputState>,
-    scroll: ScrollHandle,
+    scroll: UniformListScrollHandle,
     profile: Option<i64>,
     status_filter: ChannelStatusFilter,
     inactive_days: i64,
     refreshing: bool,
     scanning_activity: bool,
     scan_progress: Arc<(AtomicUsize, AtomicUsize)>,
+    all_subs: Vec<store::Subscription>,
+    profiles: Vec<store::Profile>,
+    data_gen: Option<u64>,
+    data_requested: Option<u64>,
 }
 
 impl ChannelsPage {
@@ -579,18 +624,51 @@ impl ChannelsPage {
         cx.observe(&filter, |_, _, cx| cx.notify()).detach();
         let mut s = Self {
             filter,
-            scroll: ScrollHandle::new(),
+            scroll: UniformListScrollHandle::new(),
             profile: None,
             status_filter: ChannelStatusFilter::All,
             inactive_days: 180,
             refreshing: false,
             scanning_activity: false,
             scan_progress: Arc::new((AtomicUsize::new(0), AtomicUsize::new(0))),
+            all_subs: Vec::new(),
+            profiles: Vec::new(),
+            data_gen: None,
+            data_requested: None,
         };
-        if !crate::incognito::active() && (crate::api::auth::signed_in() || !store::subscriptions().is_empty()) {
-            s.refresh_statuses(false, cx);
+        if !crate::incognito::active() {
+            s.ensure_data(cx);
+            if crate::api::auth::signed_in() || !store::subscriptions().is_empty() {
+                s.refresh_statuses(false, cx);
+            }
         }
         s
+    }
+
+    fn ensure_data(&mut self, cx: &mut Context<Self>) {
+        let generation = store::generation();
+        if self.data_gen == Some(generation) || self.data_requested == Some(generation) {
+            return;
+        }
+        self.data_requested = Some(generation);
+        cx.spawn(async move |this, cx| {
+            let (subs, profiles) = cx
+                .background_executor()
+                .spawn(async move { (store::subscriptions(), store::profiles()) })
+                .await;
+            let _ = this.update(cx, |t, cx| {
+                if t.data_requested == Some(generation) {
+                    t.data_requested = None;
+                }
+                if t.data_gen.is_none_or(|g| g <= generation) {
+                    t.all_subs = subs;
+                    t.profiles = profiles;
+                    t.data_gen = Some(generation);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn refresh_statuses(&mut self, force: bool, cx: &mut Context<Self>) {
@@ -670,9 +748,10 @@ impl Render for ChannelsPage {
             return incognito_state("Subscriptions are hidden while Incognito is on.", cx).into_any_element();
         }
         localize_placeholder(&self.filter, "Filter channels", window, cx);
+        self.ensure_data(cx);
         let p = pal(cx);
         let q = self.filter.read(cx).value().to_lowercase();
-        let all_subs = store::subscriptions();
+        let all_subs = &self.all_subs;
         let statuses = crate::feed::channel_statuses();
         let now = crate::api::json::now();
         let cutoff_ts = now.saturating_sub(self.inactive_days * 86400);
@@ -737,7 +816,7 @@ impl Render for ChannelsPage {
         } else {
             crate::feed::sort_subscriptions_by_status(&mut subs, &statuses);
         }
-        let profiles = store::profiles();
+        let profiles = &self.profiles;
         let cur_profile = self.profile.and_then(|id| profiles.iter().find(|p| p.id == id).cloned());
         let mut pbar = div()
             .flex()
@@ -830,7 +909,7 @@ impl Render for ChannelsPage {
                 t.profile = None;
                 cx.notify();
             })));
-        for pr in &profiles {
+        for pr in profiles {
             let id = pr.id;
             pbar = pbar.child(
                 chip(SharedString::from(format!("mp-{id}")), format!("{} ({})", pr.name, pr.channels.len()), self.profile == Some(id), cx).on_click(cx.listener(move |t, _, _, cx| {
@@ -863,283 +942,303 @@ impl Render for ChannelsPage {
                     let _ = t;
                 })))
             });
-        let mut list = div().flex().flex_col().gap_1();
-        for s in &subs {
-            let cid = s.channel_id.clone();
-            let cid2 = s.channel_id.clone();
-            let name = s.name.clone();
-            let in_profile = cur_profile.as_ref().map(|pr| pr.channels.contains(&s.channel_id));
+        let list_el: AnyElement = if subs.is_empty() {
+            div().into_any_element()
+        } else {
+            let subs_arc = Arc::new(subs);
+            let statuses_arc = Arc::new(statuses);
+            let cur_profile_arc = Arc::new(cur_profile);
+            let profiles_arc = Arc::new(self.profiles.clone());
             let pid = self.profile;
-            let st = statuses.get(&s.channel_id);
-            let is_live = st.is_some_and(|st| st.is_live);
-            let live_vid = st.and_then(|st| st.live_video_id.clone());
-            let live_tip = st.and_then(|st| st.live_title.as_deref()).map(|title| tf!("Live now · {0}", title)).unwrap_or_else(|| t("Live now").to_string());
-            let new_count = st.map_or(0, |st| st.new_videos);
-            let upcoming_count = st.map_or(0, |st| st.upcoming_count);
-            let upcoming_vid = st.and_then(|st| st.upcoming_video_id.clone());
-            if let Some(vid) = upcoming_vid.as_deref() {
-                crate::ui::cards::probe_upcoming_video_id(vid, cx);
-            }
-            let upcoming_tip = match (
-                st.and_then(|st| st.upcoming_title.as_deref()),
-                st.and_then(|st| st.upcoming_ts),
-            ) {
-                (Some(title), Some(ts)) => {
-                    let when = chrono::DateTime::from_timestamp(ts, 0)
-                        .map(|dt| dt.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string())
-                        .unwrap_or_default();
-                    if when.is_empty() {
-                        format!("{} · {title}", t("Scheduled live"))
-                    } else {
-                        format!("{} ({when}) · {title}", t("Scheduled live"))
-                    }
-                }
-                (Some(title), None) => format!("{} · {title}", t("Scheduled live")),
-                _ => t("Scheduled live").to_string(),
-            };
+            let status_filter = self.status_filter;
             let s_cfg = store::settings_snapshot();
             let hide_views = s_cfg.hide_view_counts;
-            let live_viewers_short = (!hide_views && s_cfg.show_live_viewers)
-                .then(|| st.and_then(|st| st.live_viewers.as_deref()).and_then(crate::feed::compact_viewers))
-                .flatten();
-            let is_dead = st.is_some_and(|st| st.is_dead);
-            let dead_reason = st.and_then(|st| st.dead_reason.clone());
-            let last_ts = st.and_then(|st| st.latest_video_ts);
-            let checked = st.is_some_and(|st| st.latest_checked);
-            let inactive_here = is_channel_inactive(st, cutoff_ts);
-            let last_label: Option<(String, Hsla)> = if is_dead {
-                Some((
-                    dead_reason.unwrap_or_else(|| t("Channel deleted or terminated").to_string()),
-                    Hsla::from(rgb(0xef4444)),
-                ))
-            } else {
-                match last_ts {
-                    Some(ts) => Some((
-                        tf!("Last upload: {0}", crate::api::json::relative_from_ts(ts)),
-                        if inactive_here { Hsla::from(rgb(0xf59e0b)) } else { p.text2 },
-                    )),
-                    None if checked => Some((t("No videos").to_string(), Hsla::from(rgb(0xf59e0b)))),
-                    None => None,
-                }
-            };
-            let show_all_badges = self.status_filter == ChannelStatusFilter::All;
-            let show_live = is_live && (show_all_badges || self.status_filter == ChannelStatusFilter::Live);
-            let show_upcoming = upcoming_count > 0 && (show_all_badges || self.status_filter == ChannelStatusFilter::Upcoming);
-            let show_dead = is_dead && (show_all_badges || self.status_filter == ChannelStatusFilter::Dead);
-            let show_new = new_count > 0 && (show_all_badges || self.status_filter == ChannelStatusFilter::NewVideos);
-            let av = if show_live {
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(px(52.))
-                    .rounded_full()
-                    .border_2()
-                    .border_color(rgb(0xff0033))
-                    .child(avatar(s.avatar.as_deref(), px(44.), &s.name, cx))
-                    .into_any_element()
-            } else {
-                avatar(s.avatar.as_deref(), px(48.), &s.name, cx)
-            };
-            list = list.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .px_3()
-                    .py_2()
-                    .rounded_lg()
-                    .hover(move |st| st.bg(p.surface))
-                    .child(av)
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("mc-{}", s.channel_id)))
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .cursor_pointer()
-                            .on_click(move |_, window, cx| navigate(Route::Channel(cid.clone()), window, cx))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .flex_wrap()
-                                    .child(div().text_base().text_color(p.text).truncate().child(s.name.clone()))
-                                    .when(show_live, |d| {
-                                        let vid = live_vid.clone();
-                                        let tip = live_tip.clone();
-                                        d.child(
+            let show_live_viewers = s_cfg.show_live_viewers;
+            let scroll_base = self.scroll.0.borrow().base_handle.clone();
+            let body = uniform_list("chans-list", subs_arc.len(), move |range, _, cx| {
+                let p = pal(cx);
+                let show_all_badges = status_filter == ChannelStatusFilter::All;
+                range
+                    .map(|ix| {
+                        let s = &subs_arc[ix];
+                        let cid = s.channel_id.clone();
+                        let cid2 = s.channel_id.clone();
+                        let name = s.name.clone();
+                        let in_profile = cur_profile_arc.as_ref().as_ref().map(|pr| pr.channels.contains(&s.channel_id));
+                        let st = statuses_arc.get(&s.channel_id);
+                        let is_live = st.is_some_and(|st| st.is_live);
+                        let live_vid = st.and_then(|st| st.live_video_id.clone());
+                        let live_tip = st
+                            .and_then(|st| st.live_title.as_deref())
+                            .map(|title| tf!("Live now · {0}", title))
+                            .unwrap_or_else(|| t("Live now").to_string());
+                        let new_count = st.map_or(0, |st| st.new_videos);
+                        let upcoming_count = st.map_or(0, |st| st.upcoming_count);
+                        let upcoming_vid = st.and_then(|st| st.upcoming_video_id.clone());
+                        if let Some(vid) = upcoming_vid.as_deref() {
+                            crate::ui::cards::probe_upcoming_video_id(vid, cx);
+                        }
+                        let upcoming_tip = match (
+                            st.and_then(|st| st.upcoming_title.as_deref()),
+                            st.and_then(|st| st.upcoming_ts),
+                        ) {
+                            (Some(title), Some(ts)) => {
+                                let when = chrono::DateTime::from_timestamp(ts, 0)
+                                    .map(|dt| dt.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string())
+                                    .unwrap_or_default();
+                                if when.is_empty() {
+                                    format!("{} · {title}", t("Scheduled live"))
+                                } else {
+                                    format!("{} ({when}) · {title}", t("Scheduled live"))
+                                }
+                            }
+                            (Some(title), None) => format!("{} · {title}", t("Scheduled live")),
+                            _ => t("Scheduled live").to_string(),
+                        };
+                        let live_viewers_short = (!hide_views && show_live_viewers)
+                            .then(|| st.and_then(|st| st.live_viewers.as_deref()).and_then(crate::feed::compact_viewers))
+                            .flatten();
+                        let is_dead = st.is_some_and(|st| st.is_dead);
+                        let dead_reason = st.and_then(|st| st.dead_reason.clone());
+                        let last_ts = st.and_then(|st| st.latest_video_ts);
+                        let checked = st.is_some_and(|st| st.latest_checked);
+                        let inactive_here = is_channel_inactive(st, cutoff_ts);
+                        let last_label: Option<(String, Hsla)> = if is_dead {
+                            Some((
+                                dead_reason.unwrap_or_else(|| t("Channel deleted or terminated").to_string()),
+                                Hsla::from(rgb(0xef4444)),
+                            ))
+                        } else {
+                            match last_ts {
+                                Some(ts) => Some((
+                                    tf!("Last upload: {0}", crate::api::json::relative_from_ts(ts)),
+                                    if inactive_here { Hsla::from(rgb(0xf59e0b)) } else { p.text2 },
+                                )),
+                                None if checked => Some((t("No videos").to_string(), Hsla::from(rgb(0xf59e0b)))),
+                                None => None,
+                            }
+                        };
+                        let show_live = is_live && (show_all_badges || status_filter == ChannelStatusFilter::Live);
+                        let show_upcoming = upcoming_count > 0 && (show_all_badges || status_filter == ChannelStatusFilter::Upcoming);
+                        let show_dead = is_dead && (show_all_badges || status_filter == ChannelStatusFilter::Dead);
+                        let show_new = new_count > 0 && (show_all_badges || status_filter == ChannelStatusFilter::NewVideos);
+                        let av = if show_live {
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .size(px(52.))
+                                .rounded_full()
+                                .border_2()
+                                .border_color(rgb(0xff0033))
+                                .child(avatar(s.avatar.as_deref(), px(44.), &s.name, cx))
+                                .into_any_element()
+                        } else {
+                            avatar(s.avatar.as_deref(), px(48.), &s.name, cx)
+                        };
+                        let profiles_for_menu = profiles_arc.clone();
+                        div().pb_1().child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_4()
+                                .px_3()
+                                .py_2()
+                                .rounded_lg()
+                                .hover(move |st| st.bg(p.surface))
+                                .child(av)
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("mc-{}", s.channel_id)))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_0p5()
+                                        .cursor_pointer()
+                                        .on_click(move |_, window, cx| navigate(Route::Channel(cid.clone()), window, cx))
+                                        .child(
                                             div()
-                                                .id(SharedString::from(format!("mc-live-{}", s.channel_id)))
                                                 .flex()
-                                                .flex_none()
                                                 .items_center()
-                                                .gap_1()
-                                                .px_2()
-                                                .py_0p5()
-                                                .rounded_full()
-                                                .bg(rgb(0xcc0000))
-                                                .hover(|st| st.bg(rgb(0xff0033)))
-                                                .text_xs()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(white())
-                                                .tooltip(move |window, cx| Tooltip::new(tip.clone()).max_w(px(360.)).build(window, cx))
-                                                .when_some(vid, |b, vid| {
-                                                    b.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                                        .on_click(move |_, window, cx| {
-                                                            cx.stop_propagation();
-                                                            navigate(Route::Watch { id: vid.clone(), playlist: None, start: None }, window, cx);
-                                                        })
+                                                .gap_2()
+                                                .flex_wrap()
+                                                .child(div().text_base().text_color(p.text).truncate().child(s.name.clone()))
+                                                .when(show_live, |d| {
+                                                    let vid = live_vid.clone();
+                                                    let tip = live_tip.clone();
+                                                    d.child(
+                                                        div()
+                                                            .id(SharedString::from(format!("mc-live-{}", s.channel_id)))
+                                                            .flex()
+                                                            .flex_none()
+                                                            .items_center()
+                                                            .gap_1()
+                                                            .px_2()
+                                                            .py_0p5()
+                                                            .rounded_full()
+                                                            .bg(rgb(0xcc0000))
+                                                            .hover(|st| st.bg(rgb(0xff0033)))
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(white())
+                                                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).max_w(px(360.)).build(window, cx))
+                                                            .when_some(vid, |b, vid| {
+                                                                b.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                                    .on_click(move |_, window, cx| {
+                                                                        cx.stop_propagation();
+                                                                        navigate(Route::Watch { id: vid.clone(), playlist: None, start: None }, window, cx);
+                                                                    })
+                                                            })
+                                                            .child(icon("radio").size_3().text_color(white()))
+                                                            .child(match &live_viewers_short {
+                                                                Some(cnt) => format!("{} · {cnt}", t("LIVE")),
+                                                                None => t("LIVE").to_string(),
+                                                            }),
+                                                    )
                                                 })
-                                                .child(icon("radio").size_3().text_color(white()))
-                                                .child(match &live_viewers_short {
-                                                    Some(cnt) => format!("{} · {cnt}", t("LIVE")),
-                                                    None => t("LIVE").to_string(),
+                                                .when(show_upcoming, |d| {
+                                                    let rose: Hsla = rgb(0xf43f5e).into();
+                                                    let vid = upcoming_vid.clone();
+                                                    let tip = upcoming_tip.clone();
+                                                    let ts = st.and_then(|st| st.upcoming_ts).or_else(|| {
+                                                        vid.as_deref()
+                                                            .and_then(crate::api::streams::upcoming_slate)
+                                                            .and_then(|s| s.start_time)
+                                                    });
+                                                    let base = format_wait_badge(ts);
+                                                    let label = if upcoming_count > 1 {
+                                                        format!("{base} (+{})", upcoming_count - 1)
+                                                    } else {
+                                                        base
+                                                    };
+                                                    d.child(
+                                                        div()
+                                                            .id(SharedString::from(format!("mc-up-{}", s.channel_id)))
+                                                            .flex()
+                                                            .flex_none()
+                                                            .items_center()
+                                                            .gap_1()
+                                                            .px_2()
+                                                            .py_0p5()
+                                                            .rounded_full()
+                                                            .bg(rose.opacity(0.16))
+                                                            .hover(move |st| st.bg(rose.opacity(0.28)))
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(rose)
+                                                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).max_w(px(360.)).build(window, cx))
+                                                            .when_some(vid, |b, vid| {
+                                                                b.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                                    .on_click(move |_, window, cx| {
+                                                                        cx.stop_propagation();
+                                                                        navigate(Route::Watch { id: vid.clone(), playlist: None, start: None }, window, cx);
+                                                                    })
+                                                            })
+                                                            .child(icon("radio").size_3().text_color(rose))
+                                                            .child(label),
+                                                    )
+                                                })
+                                                .when(show_dead, |d| {
+                                                    let red: Hsla = rgb(0xef4444).into();
+                                                    d.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_none()
+                                                            .items_center()
+                                                            .gap_1()
+                                                            .px_2()
+                                                            .py_0p5()
+                                                            .rounded_full()
+                                                            .bg(red.opacity(0.16))
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(red)
+                                                            .child(icon("ban").size_3().text_color(red))
+                                                            .child(t("Deleted")),
+                                                    )
+                                                })
+                                                .when(show_new, |d| {
+                                                    let label = if new_count == 1 {
+                                                        t("New video").to_string()
+                                                    } else {
+                                                        tf!("{0} new videos", new_count)
+                                                    };
+                                                    d.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_none()
+                                                            .items_center()
+                                                            .gap_1p5()
+                                                            .px_2()
+                                                            .py_0p5()
+                                                            .rounded_full()
+                                                            .bg(p.link.opacity(0.15))
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(p.link)
+                                                            .child(div().size(px(6.)).rounded_full().bg(p.link))
+                                                            .child(label),
+                                                    )
                                                 }),
                                         )
-                                    })
-                                    .when(show_upcoming, |d| {
-                                        let rose: Hsla = rgb(0xf43f5e).into();
-                                        let vid = upcoming_vid.clone();
-                                        let tip = upcoming_tip.clone();
-                                        let ts = st.and_then(|st| st.upcoming_ts).or_else(|| {
-                                            vid.as_deref()
-                                                .and_then(crate::api::streams::upcoming_slate)
-                                                .and_then(|s| s.start_time)
-                                        });
-                                        let base = format_wait_badge(ts);
-                                        let label = if upcoming_count > 1 {
-                                            format!("{base} (+{})", upcoming_count - 1)
-                                        } else {
-                                            base
-                                        };
-                                        d.child(
-                                            div()
-                                                .id(SharedString::from(format!("mc-up-{}", s.channel_id)))
-                                                .flex()
-                                                .flex_none()
-                                                .items_center()
-                                                .gap_1()
-                                                .px_2()
-                                                .py_0p5()
-                                                .rounded_full()
-                                                .bg(rose.opacity(0.16))
-                                                .hover(move |st| st.bg(rose.opacity(0.28)))
-                                                .text_xs()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rose)
-                                                .tooltip(move |window, cx| Tooltip::new(tip.clone()).max_w(px(360.)).build(window, cx))
-                                                .when_some(vid, |b, vid| {
-                                                    b.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                                        .on_click(move |_, window, cx| {
-                                                            cx.stop_propagation();
-                                                            navigate(Route::Watch { id: vid.clone(), playlist: None, start: None }, window, cx);
-                                                        })
-                                                })
-                                                .child(icon("radio").size_3().text_color(rose))
-                                                .child(label),
-                                        )
-                                    })
-                                    .when(show_dead, |d| {
-                                        let red: Hsla = rgb(0xef4444).into();
-                                        d.child(
-                                            div()
-                                                .flex()
-                                                .flex_none()
-                                                .items_center()
-                                                .gap_1()
-                                                .px_2()
-                                                .py_0p5()
-                                                .rounded_full()
-                                                .bg(red.opacity(0.16))
-                                                .text_xs()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(red)
-                                                .child(icon("ban").size_3().text_color(red))
-                                                .child(t("Deleted")),
-                                        )
-                                    })
-                                    .when(show_new, |d| {
-                                        let label = if new_count == 1 {
-                                            t("New video").to_string()
-                                        } else {
-                                            tf!("{0} new videos", new_count)
-                                        };
-                                        d.child(
-                                            div()
-                                                .flex()
-                                                .flex_none()
-                                                .items_center()
-                                                .gap_1p5()
-                                                .px_2()
-                                                .py_0p5()
-                                                .rounded_full()
-                                                .bg(p.link.opacity(0.15))
-                                                .text_xs()
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(p.link)
-                                                .child(div().size(px(6.)).rounded_full().bg(p.link))
-                                                .child(label),
-                                        )
-                                    }),
-                            )
-                            .when_some(last_label, |d, (lbl, col)| {
-                                d.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(col)
-                                        .child(lbl),
+                                        .when_some(last_label, |d, (lbl, col)| {
+                                            d.child(div().text_xs().text_color(col).child(lbl))
+                                        }),
                                 )
-                            }),
-                    )
-                    .when_some(in_profile.zip(pid), |d, (inp, pid)| {
-                        let cid3 = s.channel_id.clone();
-                        d.child(
-                            pill(SharedString::from(format!("mpt-{}", s.channel_id)), Some(if inp { "square-check" } else { "square" }), "In profile", cx).on_click(move |_, _, cx| {
-                                store::set_profile_channel(pid, &cid3, !inp);
-                                cx.refresh_windows();
-                            }),
+                                .when_some(in_profile.zip(pid), |d, (inp, pid)| {
+                                    let cid3 = s.channel_id.clone();
+                                    d.child(
+                                        pill(SharedString::from(format!("mpt-{}", s.channel_id)), Some(if inp { "square-check" } else { "square" }), "In profile", cx).on_click(move |_, _, cx| {
+                                            store::set_profile_channel(pid, &cid3, !inp);
+                                            cx.refresh_windows();
+                                        }),
+                                    )
+                                })
+                                .child(
+                                    icon_button(SharedString::from(format!("mpm-{}", s.channel_id)), "ellipsis-vertical", cx).on_click(move |ev, window, cx| {
+                                        let mut items = Vec::new();
+                                        if let Some(vid) = live_vid.clone() {
+                                            items.push(MenuItem::new("radio", t("Watch live stream"), move |window, cx| {
+                                                navigate(Route::Watch { id: vid.clone(), playlist: None, start: None }, window, cx);
+                                            }));
+                                        }
+                                        if let Some(vid) = upcoming_vid.clone() {
+                                            items.push(MenuItem::new("radio", t("Scheduled live"), move |window, cx| {
+                                                navigate(Route::Watch { id: vid.clone(), playlist: None, start: None }, window, cx);
+                                            }));
+                                        }
+                                        for pr in profiles_for_menu.iter() {
+                                            let member = pr.channels.contains(&cid2);
+                                            let c = cid2.clone();
+                                            let pr_id = pr.id;
+                                            items.push(MenuItem::new(if member { "square-check" } else { "square" }, tf!("Profile: {0}", pr.name), move |_, cx| {
+                                                store::set_profile_channel(pr_id, &c, !member);
+                                                cx.refresh_windows();
+                                            }));
+                                        }
+                                        let c = cid2.clone();
+                                        let n = name.clone();
+                                        items.push(MenuItem::new("user-minus", t("Unsubscribe"), move |_, cx| {
+                                            store::unsubscribe(&c);
+                                            crate::feed::forget_dead_channel(&c);
+                                            crate::ui::cards::sync_subscription(c.clone(), false, cx);
+                                            toast(cx, tf!("Unsubscribed from {0}", n));
+                                            cx.refresh_windows();
+                                        }));
+                                        open_menu(ev.position(), items, window, cx);
+                                    }),
+                                ),
                         )
                     })
-                    .child(
-                        icon_button(SharedString::from(format!("mpm-{}", s.channel_id)), "ellipsis-vertical", cx).on_click(move |ev, window, cx| {
-                            let mut items = Vec::new();
-                            if let Some(vid) = live_vid.clone() {
-                                items.push(MenuItem::new("radio", t("Watch live stream"), move |window, cx| {
-                                    navigate(Route::Watch { id: vid.clone(), playlist: None, start: None }, window, cx);
-                                }));
-                            }
-                            if let Some(vid) = upcoming_vid.clone() {
-                                items.push(MenuItem::new("radio", t("Scheduled live"), move |window, cx| {
-                                    navigate(Route::Watch { id: vid.clone(), playlist: None, start: None }, window, cx);
-                                }));
-                            }
-                            for pr in store::profiles() {
-                                let member = pr.channels.contains(&cid2);
-                                let c = cid2.clone();
-                                items.push(MenuItem::new(if member { "square-check" } else { "square" }, tf!("Profile: {0}", pr.name), move |_, cx| {
-                                    store::set_profile_channel(pr.id, &c, !member);
-                                    cx.refresh_windows();
-                                }));
-                            }
-                            let c = cid2.clone();
-                            let n = name.clone();
-                            items.push(MenuItem::new("user-minus", t("Unsubscribe"), move |_, cx| {
-                                store::unsubscribe(&c);
-                                crate::feed::forget_dead_channel(&c);
-                                crate::ui::cards::sync_subscription(c.clone(), false, cx);
-                                toast(cx, tf!("Unsubscribed from {0}", n));
-                                cx.refresh_windows();
-                            }));
-                            open_menu(ev.position(), items, window, cx);
-                        }),
-                    ),
-            );
-        }
+                    .collect()
+            })
+            .track_scroll(&self.scroll)
+            .size_full()
+            .pb_24();
+            scroll_viewport("chans-scroll", &scroll_base, body, window, cx).into_any_element()
+        };
         let (scan_done, scan_total) = (
             self.scan_progress.0.load(Ordering::SeqCst),
             self.scan_progress.1.load(Ordering::SeqCst),
@@ -1231,14 +1330,20 @@ impl Render for ChannelsPage {
             }
             row
         });
-        page_scroll("chans-scroll", &self.scroll).child(
-            div().flex().justify_center().px_6().pt_6().pb_24().child(
+        div()
+            .size_full()
+            .flex()
+            .justify_center()
+            .px_6()
+            .pt_6()
+            .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_4()
                     .w_full()
                     .max_w(px(900.))
+                    .h_full()
                     .child(
                         div()
                             .flex()
@@ -1288,9 +1393,8 @@ impl Render for ChannelsPage {
                     .child(pbar)
                     .children(inactive_bar)
                     .children(dead_bar)
-                    .child(list),
-            ),
-        )
-        .into_any_element()
+                    .child(div().relative().flex_1().min_h_0().w_full().child(list_el)),
+            )
+            .into_any_element()
     }
 }

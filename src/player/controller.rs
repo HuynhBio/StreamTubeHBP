@@ -75,7 +75,7 @@ pub struct Player {
     /// earlier minimize does nothing.
     hide_generation: u64,
     pub init_error: Option<String>,
-    pub video: Option<VideoItem>,
+    pub video: Option<Arc<VideoItem>>,
     pub streams: Option<Arc<StreamInfo>>,
     pub loading: bool,
     pub playback_ready: bool,
@@ -242,7 +242,7 @@ pub fn enqueue(v: VideoItem, cx: &mut App) {
             p.play(v, None, cx);
         } else {
             if p.queue.is_empty()
-                && let Some(cur) = p.video.clone() {
+                && let Some(cur) = p.video.as_deref().cloned() {
                     p.queue.push(cur);
                     p.queue_pos = Some(0);
                 }
@@ -1133,7 +1133,7 @@ impl Player {
     /// Remembers the video being left for `next`, unless "previous" is going back.
     fn remember_played(&mut self, next: &VideoItem) {
         let going_back = self.going_back.take().is_some_and(|id| id == next.id);
-        let Some(current) = self.video.clone() else { return };
+        let Some(current) = self.video.as_deref().cloned() else { return };
         // Shorts are swiped through, not watched one after another
         if going_back || current.id == next.id || current.is_short || next.is_short {
             return;
@@ -1455,7 +1455,7 @@ impl Player {
         let play_incognito = self.tab_incognito || crate::incognito::active();
         self.playback_incognito = play_incognito;
         let Some(mpv) = self.ensure_mpv(cx) else {
-            self.video = Some(video);
+            self.video = Some(Arc::new(video));
             self.sync_idle(cx);
             cx.notify();
             return;
@@ -1471,7 +1471,7 @@ impl Player {
         self.frame_progress = None;
         self.base_rotation = 0;
         let serial = self.load_serial;
-        self.video = Some(video.clone());
+        self.video = Some(Arc::new(video.clone()));
         self.loading = true;
         self.auto_paused = false;
         self.error = None;
@@ -1572,15 +1572,15 @@ impl Player {
                             p.duration = info.length_secs as f64;
                         }
                         p.upcoming = None;
-                        if let Some(v) = p.video.as_mut() {
+                        if let Some(v) = p.video.as_mut().map(Arc::make_mut) {
                             if v.channel_id.is_none() && !info.channel_id.is_empty() {
                                 v.channel_id = Some(info.channel_id.clone());
                             }
                             if v.title.is_empty() {
-                                v.title = info.title.clone();
+                                v.title = info.title.clone().into();
                             }
                             if v.channel_name.is_empty() {
-                                v.channel_name = info.author.clone();
+                                v.channel_name = info.author.clone().into();
                             }
                             v.is_upcoming = false;
                             v.is_live = info.is_live;
@@ -1690,7 +1690,7 @@ impl Player {
         let play_incognito = self.tab_incognito || crate::incognito::active();
         self.playback_incognito = play_incognito;
         let Some(mpv) = self.ensure_mpv(cx) else {
-            self.video = Some(video);
+            self.video = Some(Arc::new(video));
             self.sync_idle(cx);
             cx.notify();
             return;
@@ -1705,7 +1705,7 @@ impl Player {
         self.recovering_picture = false;
         self.frame_progress = None;
         let same_video = self.video.as_ref().is_some_and(|v| v.id == video.id);
-        self.video = Some(video.clone());
+        self.video = Some(Arc::new(video.clone()));
         self.loading = true;
         if !same_video {
             self.auto_paused = false;

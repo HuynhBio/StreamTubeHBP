@@ -138,7 +138,7 @@ impl ShortsPage {
             comments_bounds: Default::default(),
             _sub: sub,
         };
-        let cur_playing = player(cx).read(cx).video.clone();
+        let cur_playing = player(cx).read(cx).video.as_deref().cloned();
         if let Some(id) = start.as_deref()
             && let Some((mut ch_items, ch_cont)) = take_channel_shorts_context(id)
             && !ch_items.is_empty()
@@ -159,7 +159,7 @@ impl ShortsPage {
                     v.is_short = true;
                     v
                 }
-                _ => VideoItem { id: id.clone(), is_short: true, thumbnail: innertube::default_thumb(id), ..Default::default() },
+                _ => VideoItem { id: id.clone(), is_short: true, thumbnail: innertube::default_thumb(id).into(), ..Default::default() },
             };
             s.list.push(item);
             Some(id.clone())
@@ -250,7 +250,7 @@ impl ShortsPage {
             p.set_loop(!store::settings_snapshot().shorts_autoadvance);
             let same_playing = p.video.as_ref().map(|cur| cur.id.as_str()) == Some(v.id.as_str());
             if same_playing {
-                if let Some(cur) = p.video.as_mut() {
+                if let Some(cur) = p.video.as_mut().map(std::sync::Arc::make_mut) {
                     cur.is_short = true;
                 }
             } else {
@@ -345,7 +345,7 @@ impl ShortsPage {
                     Ok(w) => {
                         if let Some(v) = t.list.iter_mut().find(|v| v.id == id) {
                             if v.title.is_empty() {
-                                v.title = w.title.clone();
+                                v.title = w.title.clone().into();
                             }
                             if v.channel_name.is_empty() {
                                 v.channel_name = w.channel.name.clone();
@@ -1165,7 +1165,13 @@ impl Render for ShortsPage {
                         .when(!ui.fullscreen, |d| d.rounded(p.metrics.radius_card))
                         .overflow_hidden()
                         .bg(black())
-                        .child(img(source).absolute().size_full().object_fit(fit)),
+                        .child(
+                            img(source)
+                                .absolute()
+                                .size_full()
+                                .when(!ui.fullscreen, |d| d.rounded(p.metrics.radius_card))
+                                .object_fit(fit),
+                        ),
                 );
                 window.request_animation_frame();
             } else {

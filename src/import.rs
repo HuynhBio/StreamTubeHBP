@@ -305,10 +305,10 @@ fn import_json_value(v: &Value, rep: &mut ImportReport) -> Result<()> {
                 .map(|s| (s["name"].as_str().unwrap_or("").to_string(), s["url"].as_str().and_then(channel_id_from_url)))
                 .unwrap_or_default();
             let vi = VideoItem {
-                thumbnail: format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"),
+                thumbnail: format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg").into(),
                 id,
-                title,
-                channel_name,
+                title: title.into(),
+                channel_name: channel_name.into(),
                 channel_id,
                 ..Default::default()
             };
@@ -374,15 +374,15 @@ fn parse_unix_timestamp(v: &Value) -> Option<i64> {
 fn freetube_video(v: &Value) -> Option<VideoItem> {
     let id = v["videoId"].as_str()?.to_string();
     Some(VideoItem {
-        thumbnail: format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"),
-        title: v["title"].as_str().unwrap_or("").to_string(),
-        channel_name: v["author"].as_str().unwrap_or("").to_string(),
+        thumbnail: format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg").into(),
+        title: v["title"].as_str().unwrap_or("").to_string().into(),
+        channel_name: v["author"].as_str().unwrap_or("").to_string().into(),
         channel_id: v["authorId"].as_str().map(str::to_string),
         duration_secs: v["lengthSeconds"].as_u64().or_else(|| v["lengthSeconds"].as_str().and_then(|s| s.parse().ok())),
         duration_text: v["lengthSeconds"]
             .as_u64()
             .or_else(|| v["lengthSeconds"].as_str().and_then(|s| s.parse().ok()))
-            .map(crate::api::json::format_duration),
+            .map(|d| crate::api::json::format_duration(d).into()),
         id,
         ..Default::default()
     })
@@ -426,7 +426,7 @@ fn import_freetube_line(v: &Value, rep: &mut ImportReport) {
     // history entry
     if v.get("timeWatched").is_some()
         && let Some(mut vi) = freetube_video(v) {
-            vi.views_text = v["viewCount"].as_u64().map(|c| format!("{} views", crate::api::json::compact_number(c)));
+            vi.views_text = v["viewCount"].as_u64().map(|c| format!("{} views", crate::api::json::compact_number(c)).into());
             let watched_at = parse_unix_timestamp(&v["timeWatched"]).unwrap_or(0);
             let progress = v["watchProgress"].as_f64().unwrap_or(0.0);
             let duration = vi.duration_secs.unwrap_or(0) as f64;

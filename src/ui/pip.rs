@@ -192,6 +192,8 @@ fn open_pip(cx: &mut App, take_focus: bool) {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.new(|cx| {
+            cx.observe_global::<crate::ui::app::OpenMenu>(|_, cx| cx.notify()).detach();
+            cx.observe_global::<crate::ui::app::OpenSubmenu>(|_, cx| cx.notify()).detach();
             // saved a moment after the user stops moving or resizing it (not on every
             // step of a drag), and on close
             let _bounds = cx.observe_window_bounds(window, |this: &mut PipView, window, cx| {

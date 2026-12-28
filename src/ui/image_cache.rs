@@ -6,10 +6,10 @@
 //! while one long page is scrolled, the images that went off screen.
 use gpui_kit::*;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use futures::channel::oneshot;
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, OnceLock};
 
 /// Web images are decoded to at most this many pixels (854x480), keeping their
 /// shape: cards get 1280x720 thumbnails but draw them about 350 px wide, so
@@ -80,26 +80,80 @@ impl Slot {
 
 type ImageRequest = (String, oneshot::Sender<anyhow::Result<Arc<RenderImage>>>);
 
-/// Keep blocking HTTP off GPUI's workers and bound concurrent downloads.
+struct ImagePool {
+    state: parking_lot::Mutex<ImagePoolState>,
+    cv: parking_lot::Condvar,
+}
+
+struct ImagePoolState {
+    queue: VecDeque<ImageRequest>,
+    workers: usize,
+    idle: usize,
+}
+
+fn image_pool() -> &'static ImagePool {
+    static POOL: OnceLock<ImagePool> = OnceLock::new();
+    POOL.get_or_init(|| ImagePool {
+        state: parking_lot::Mutex::new(ImagePoolState {
+            queue: VecDeque::new(),
+            workers: 0,
+            idle: 0,
+        }),
+        cv: parking_lot::Condvar::new(),
+    })
+}
+
+/// Keep blocking HTTP + image decode off GPUI's workers, bounded to 8 workers
+/// that wind down after 15 s idle instead of staying parked forever.
 async fn fetch_in_background(url: String) -> anyhow::Result<Arc<RenderImage>> {
-    static QUEUE: OnceLock<mpsc::Sender<ImageRequest>> = OnceLock::new();
-    let queue = QUEUE.get_or_init(|| {
-        let (sender, receiver) = mpsc::channel::<ImageRequest>();
-        let receiver = Arc::new(Mutex::new(receiver));
-        for _ in 0..8 {
-            let receiver = receiver.clone();
-            std::thread::spawn(move || loop {
-                let job = receiver.lock().unwrap().recv();
-                let Ok((url, result)) = job else { break };
+    const MAX_WORKERS: usize = 8;
+    const IDLE_TTL: std::time::Duration = std::time::Duration::from_secs(15);
+
+    let (send, receive) = oneshot::channel();
+    let pool = image_pool();
+    let need_spawn = {
+        let mut st = pool.state.lock();
+        st.queue.push_back((url, send));
+        let spawn = st.idle == 0 && st.workers < MAX_WORKERS;
+        if spawn {
+            st.workers += 1;
+        }
+        pool.cv.notify_one();
+        spawn
+    };
+    if need_spawn {
+        let spawned = std::thread::Builder::new().name("image-worker".into()).spawn(|| {
+            let pool = image_pool();
+            loop {
+                let job = {
+                    let mut st = pool.state.lock();
+                    loop {
+                        if let Some(j) = st.queue.pop_front() {
+                            break Some(j);
+                        }
+                        st.idle += 1;
+                        let timed_out = pool.cv.wait_for(&mut st, IDLE_TTL).timed_out();
+                        st.idle -= 1;
+                        if let Some(j) = st.queue.pop_front() {
+                            break Some(j);
+                        }
+                        if timed_out {
+                            st.workers = st.workers.saturating_sub(1);
+                            break None;
+                        }
+                    }
+                };
+                let Some((url, result)) = job else { break };
                 if !result.is_canceled() {
                     let _ = result.send(fetch_decode(&url));
                 }
-            });
+            }
+        });
+        if spawned.is_err() {
+            let mut st = pool.state.lock();
+            st.workers = st.workers.saturating_sub(1);
         }
-        sender
-    });
-    let (send, receive) = oneshot::channel();
-    queue.send((url, send)).map_err(|_| anyhow::anyhow!("image workers unavailable"))?;
+    }
     receive.await?
 }
 

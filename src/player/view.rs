@@ -705,10 +705,6 @@ fn chip_label(s: f64) -> String {
     if s.fract() == 0.0 { format!("{s:.1}") } else { format!("{s}") }
 }
 
-pub(crate) fn mini_player_radius() -> Rems {
-    rems(0.75 * crate::ui::thumbnail_corner_scale())
-}
-
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::add(&crate::perf::VIEW_RENDERS, 1);
@@ -809,8 +805,9 @@ impl Render for PlayerView {
         // own corners: all four on the watch page, the top two in the mini player (its
         // title sits below), none when it fills the window.
         let round_all = !mini && !self.pip && !ui.fullscreen && !ui.windowed && !settings.theater_mode;
-        // The mini player's video sits inside the card's one-pixel border.
-        let radius = if mini { (mini_player_radius().to_pixels(window.rem_size()) - px(1.)).max(px(0.)) } else { px(12.) };
+        // Match the active UiStyle's card radius; the mini player's video sits inside its 1px border.
+        let card_radius = pal(cx).metrics.radius_card.to_pixels(window.rem_size());
+        let radius = if mini { (card_radius - px(1.)).max(px(0.)) } else { card_radius };
         let corners = if round_all {
             Corners::all(radius)
         } else if mini {
@@ -822,7 +819,7 @@ impl Render for PlayerView {
             .absolute()
             .inset_0()
             .when(mini, |d| d.rounded_t(radius))
-            .when(round_all, |d| d.rounded_xl())
+            .when(round_all, |d| d.rounded(radius))
             .bg(black())
             .child(
                 canvas(
@@ -917,7 +914,7 @@ impl Render for PlayerView {
                 .size_full(),
             )
             .when_some(short_cover, |d, v| {
-                d.child(img(SharedString::from(v.thumbnail.clone())).absolute().size_full().object_fit(ObjectFit::Cover))
+                d.child(img(v.thumbnail.clone()).absolute().size_full().object_fit(ObjectFit::Cover))
             })
             .when(audio_only, |d| {
                 d.when_some(video.as_ref().map(|v| v.thumbnail.clone()), |d, t| {
@@ -956,7 +953,7 @@ impl Render for PlayerView {
             .size_full()
             .overflow_hidden()
             .when(mini, |d| d.rounded_t(radius))
-            .when(round_all, |d| d.rounded_xl())
+            .when(round_all, |d| d.rounded(radius))
             // mouse wheel = volume in the mini player and picture-in-picture
             .when(mini || self.pip, |d| {
                 d.on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
@@ -1201,8 +1198,8 @@ impl Render for PlayerView {
 
         // loading / upcoming / error overlays
         if let Some(slate) = upcoming {
-            let thumb = if !slate.thumbnail.is_empty() {
-                slate.thumbnail.clone()
+            let thumb: SharedString = if !slate.thumbnail.is_empty() {
+                slate.thumbnail.clone().into()
             } else {
                 video.as_ref().map(|v| v.thumbnail.clone()).unwrap_or_default()
             };
@@ -1287,7 +1284,7 @@ impl Render for PlayerView {
                                     .on_click(move |_, _, cx| {
                                         cx.stop_propagation();
                                         retry_player.update(cx, |p, cx| {
-                                            if let Some(v) = p.video.clone() {
+                                            if let Some(v) = p.video.as_deref().cloned() {
                                                 crate::api::streams::invalidate(&v.id);
                                                 p.play(v, None, cx);
                                             }
@@ -1323,10 +1320,18 @@ impl Render for PlayerView {
                 .absolute()
                 .inset_0()
                 .when(mini, |d| d.rounded_t(radius))
-                .when(round_all, |d| d.rounded_xl())
+                .when(round_all, |d| d.rounded(radius))
                 .overflow_hidden()
                 .when(!thumb.is_empty(), |d| {
-                    d.child(img(SharedString::from(thumb)).absolute().inset_0().size_full().object_fit(ObjectFit::Cover))
+                    d.child(
+                        img(SharedString::from(thumb))
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .when(mini, |d| d.rounded_t(radius))
+                            .when(round_all, |d| d.rounded(radius))
+                            .object_fit(ObjectFit::Cover),
+                    )
                 })
                 .child(div().absolute().inset_0().bg(hsla(0., 0., 0., 0.35)))
                 .child(if mini || self.pip {
@@ -1381,6 +1386,7 @@ impl Render for PlayerView {
                     .gap_3()
                     .p_6()
                     .when(mini, |d| d.rounded_t(radius))
+                    .when(round_all, |d| d.rounded(radius))
                     .bg(hsla(0., 0., 0., 0.85))
                     .child(icon("circle-alert").size_10().text_color(white()))
                     .child(div().text_color(white()).text_center().max_w(px(560.)).text_sm().child(playback_error_message(&e)))
@@ -1400,7 +1406,7 @@ impl Render for PlayerView {
                                     .on_click(move |_, _, cx| {
                                         cx.stop_propagation();
                                         retry_player.update(cx, |p, cx| {
-                                            if let Some(v) = p.video.clone() {
+                                            if let Some(v) = p.video.as_deref().cloned() {
                                                 let t = p.time;
                                                 p.play(v, Some(t), cx);
                                             }
@@ -1895,7 +1901,7 @@ impl Render for PlayerView {
                     .gap_0p5()
                     .when(fs, |d| d.px_6().pt_5().pb_12())
                     .when(!fs, |d| d.px_5().pt_4().pb_10())
-                    .when(!ui.fullscreen && !ui.windowed && !st.theater_mode, |d| d.rounded_t_xl())
+                    .when(!ui.fullscreen && !ui.windowed && !st.theater_mode, |d| d.rounded_t(pal(cx).metrics.radius_card))
                     .bg(linear_gradient(
                         180.,
                         linear_color_stop(hsla(0., 0., 0., shade), 0.),
@@ -1910,7 +1916,7 @@ impl Render for PlayerView {
                             .when(!fs, |d| d.text_base())
                             .font_weight(FontWeight::SEMIBOLD)
                             .truncate()
-                            .child(v.title),
+                            .child(v.title.clone()),
                     )
                     .when(!v.channel_name.is_empty(), |d| {
                         d.child(
@@ -1921,7 +1927,7 @@ impl Render for PlayerView {
                                 .when(fs, |d| d.text_sm())
                                 .when(!fs, |d| d.text_xs())
                                 .truncate()
-                                .child(v.channel_name),
+                                .child(v.channel_name.clone()),
                         )
                     })
                     .into_any_element();
@@ -2205,9 +2211,9 @@ fn context_items(player: &Entity<Player>, pip: bool, cx: &App) -> Vec<crate::ui:
     let pl = player.read(cx);
     let ui = *cx.global::<UiState>();
     let id = pl.video.as_ref().map(|v| v.id.clone()).unwrap_or_default();
-    let title = pl.video.as_ref().map(|v| {
+    let title: SharedString = pl.video.as_ref().map(|v| {
         if store::settings_snapshot().dearrow_titles {
-            services::branding_cached(&v.id).flatten().and_then(|b| b.title).unwrap_or_else(|| v.title.clone())
+            services::branding_cached(&v.id).flatten().and_then(|b| b.title).map(SharedString::from).unwrap_or_else(|| v.title.clone())
         } else {
             v.title.clone()
         }
@@ -2398,7 +2404,7 @@ fn context_items(player: &Entity<Player>, pip: bool, cx: &App) -> Vec<crate::ui:
         let mut more_copy = Vec::new();
         if !title.is_empty() {
             more_copy.push(MenuItem::new("copy", translate("Copy title"), move |_, cx| {
-                crate::ui::copy_text_to_clipboard(title.clone(), cx);
+                crate::ui::copy_text_to_clipboard(title.to_string(), cx);
             }));
         }
         if !id.is_empty() {
@@ -2439,7 +2445,7 @@ fn context_items(player: &Entity<Player>, pip: bool, cx: &App) -> Vec<crate::ui:
         let p_fix = player.clone();
         items.push(MenuItem::new("circle-question-mark", translate("Troubleshoot playback issue"), move |_, cx| {
             p_fix.update(cx, |p, cx| {
-                if let Some(v) = p.video.clone() {
+                if let Some(v) = p.video.as_deref().cloned() {
                     crate::api::streams::invalidate(&v.id);
                     let time = (!live && p.time > 1.0).then_some(p.time);
                     p.play(v, time, cx);
@@ -2461,9 +2467,9 @@ fn context_items(player: &Entity<Player>, pip: bool, cx: &App) -> Vec<crate::ui:
 fn return_to_player(player: &Entity<Player>, window: &mut Window, cx: &mut App) {
     let Some(v) = player.read(cx).video.clone() else { return };
     let route = if v.is_short && !store::settings_snapshot().shorts_in_player {
-        Route::Shorts(Some(v.id))
+        Route::Shorts(Some(v.id.clone()))
     } else {
-        Route::Watch { id: v.id, playlist: None, start: None }
+        Route::Watch { id: v.id.clone(), playlist: None, start: None }
     };
     let pip = crate::ui::pip::handle(cx);
     if pip.is_none_or(|h| h.window_id() != window.window_handle().window_id()) {
@@ -3364,7 +3370,7 @@ impl PlayerView {
                             b.tooltip(move |window, cx| component::tooltip::Tooltip::new(translate(off_tip)).build(window, cx))
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(v) = this.player.read(cx).video.clone() {
+                            if let Some(v) = this.player.read(cx).video.as_deref().cloned() {
                                 crate::offline::save_video(v, cx);
                             }
                             this.poke(cx);
@@ -3445,7 +3451,7 @@ impl PlayerView {
             .px_3()
             .pt(px(36.))
             // only where the video itself has rounded corners (#377)
-            .when(!self.pip && !ui.fullscreen && !ui.windowed && !st.theater_mode, |d| d.rounded_b_xl())
+            .when(!self.pip && !ui.fullscreen && !ui.windowed && !st.theater_mode, |d| d.rounded_b(pal(cx).metrics.radius_card))
             .bg(linear_gradient(
                 0.,
                 linear_color_stop(
@@ -4382,7 +4388,7 @@ impl PlayerView {
                                     .on_click(cx.listener(move |t, _, _, cx| {
                                         t.menu = None;
                                         crate::downloads::start_with_options(
-                                            video.clone(),
+                                            (*video).clone(),
                                             dl_video.clone(),
                                             dl_audio_only,
                                             dl_audio_kbps,

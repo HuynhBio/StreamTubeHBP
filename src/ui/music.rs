@@ -189,7 +189,7 @@ pub fn cover(id: &str, radius: Pixels) -> Img {
 #[derive(Clone, PartialEq)]
 struct Shown {
     on: bool,
-    video: Option<(String, String, String)>,
+    video: Option<(String, SharedString, SharedString)>,
     second: u64,
     duration: u64,
     paused: bool,

@@ -44,15 +44,19 @@ fn pending() -> &'static Mutex<HashSet<String>> {
 }
 
 /// Returns (title, thumbnail) possibly replaced by DeArrow.
-fn branded_with(v: &VideoItem, s: &store::Settings, cx: &mut App) -> (String, String) {
+fn branded_with(v: &VideoItem, s: &store::Settings, cx: &mut App) -> (SharedString, SharedString) {
     if !s.dearrow_titles && !s.dearrow_thumbnails {
         return (v.title.clone(), v.thumbnail.clone());
     }
     match crate::api::services::branding_cached(&v.id) {
         Some(Some(b)) => {
-            let title = if s.dearrow_titles { b.title.clone().unwrap_or(v.title.clone()) } else { v.title.clone() };
+            let title = if s.dearrow_titles {
+                b.title.clone().map(SharedString::from).unwrap_or_else(|| v.title.clone())
+            } else {
+                v.title.clone()
+            };
             let thumb = match (s.dearrow_thumbnails, b.thumbnail_time) {
-                (true, Some(t)) => crate::api::services::dearrow_thumbnail_url(&v.id, t),
+                (true, Some(t)) => crate::api::services::dearrow_thumbnail_url(&v.id, t).into(),
                 _ => v.thumbnail.clone(),
             };
             (title, thumb)
@@ -73,7 +77,7 @@ fn branded_with(v: &VideoItem, s: &store::Settings, cx: &mut App) -> (String, St
                     if !REDRAW_PENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
                         cx.background_executor().timer(std::time::Duration::from_millis(120)).await;
                         REDRAW_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
-                        cx.update(|cx| cx.refresh_windows());
+                        cx.update(crate::ui::app::notify_visible_pages);
                     }
                 })
                 .detach();
@@ -94,13 +98,13 @@ fn meta_line_with(v: &VideoItem, s: &store::Settings) -> String {
     } else {
         None
     };
-    let mut parts = Vec::new();
+    let mut parts: Vec<SharedString> = Vec::new();
     let allow_views = !s.hide_view_counts && (!v.is_short || s.show_shorts_views);
     if allow_views {
         if let Some(vw) = &v.views_text {
             parts.push(vw.clone());
         } else if let Some(vw) = short_meta.as_ref().and_then(|(vw, _)| vw.as_ref()) {
-            parts.push(vw.clone());
+            parts.push(vw.clone().into());
         }
     }
     if v.is_live {
@@ -114,15 +118,15 @@ fn meta_line_with(v: &VideoItem, s: &store::Settings) -> String {
             Local.timestamp_opt(ts, 0).single()
         }
     {
-        parts.push(dt.format("%H:%M • %d/%m/%Y").to_string());
+        parts.push(dt.format("%H:%M • %d/%m/%Y").to_string().into());
     } else if !v.is_short || s.show_shorts_date {
         if let Some(p) = &v.published_text {
             parts.push(p.clone());
         } else if let Some(ts) = v.published_ts.or_else(|| short_meta.and_then(|(_, ts)| ts)) {
-            parts.push(crate::api::json::relative_from_ts(ts));
+            parts.push(crate::api::json::relative_from_ts(ts).into());
         }
     }
-    parts.join(", ")
+    parts.iter().map(|s| s.as_ref()).collect::<Vec<_>>().join(", ")
 }
 
 /// youtube.com's green "Members only" line under a video's details.
@@ -288,7 +292,7 @@ fn ensure_quality_probed(v: &VideoItem, s: &store::Settings, cx: &mut App) {
                     cx.spawn(async move |cx| {
                         cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
                         QUALITY_REDRAW_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
-                        cx.update(|cx| cx.refresh_windows());
+                        cx.update(crate::ui::app::notify_visible_pages);
                     })
                     .detach();
                 }
@@ -374,18 +378,18 @@ fn badge(v: &VideoItem, st: &store::Settings, cx: &App) -> Option<AnyElement> {
     } else {
         None
     };
-    let (text, bg, badge_icon): (String, Hsla, Option<&'static str>) = if v.is_live {
+    let (text, bg, badge_icon): (SharedString, Hsla, Option<&'static str>) = if v.is_live {
         let show_cnt = !st.hide_view_counts && st.show_live_viewers;
         let viewers = show_cnt
             .then(|| v.views_text.as_deref().and_then(crate::feed::compact_viewers))
             .flatten();
-        let label = match viewers {
-            Some(cnt) => format!("{} · {cnt}", t("LIVE")),
+        let label: SharedString = match viewers {
+            Some(cnt) => format!("{} · {cnt}", t("LIVE")).into(),
             None => t("LIVE").into(),
         };
         (label, rgb(0xcc0000).into(), None)
     } else if is_upcoming {
-        let label = upcoming_ts
+        let label: SharedString = upcoming_ts
             .and_then(|ts| {
                 use chrono::{Datelike, Local, TimeZone};
                 let now_dt = Local::now();
@@ -394,23 +398,23 @@ fn badge(v: &VideoItem, st: &store::Settings, cx: &App) -> Option<AnyElement> {
                     let diff = ts - now_dt.timestamp();
                     if diff <= 0 {
                         let when = dt.format("%H:%M");
-                        Some(tf!("Live on {0}", when))
+                        Some(tf!("Live on {0}", when).into())
                     } else if diff < 3600 {
                         let mins = (diff / 60).max(1);
-                        Some(tf!("Live in {0}m", mins))
+                        Some(tf!("Live in {0}m", mins).into())
                     } else {
                         let hrs = diff / 3600;
                         let mins = (diff % 3600) / 60;
                         if mins == 0 {
-                            Some(tf!("Live in {0}h", hrs))
+                            Some(tf!("Live in {0}h", hrs).into())
                         } else {
-                            Some(tf!("Live in {0}h {1}m", hrs, mins))
+                            Some(tf!("Live in {0}h {1}m", hrs, mins).into())
                         }
                     }
                 } else {
                     let fmt = if dt.year() == now_dt.year() { "%d/%m %H:%M" } else { "%d/%m/%Y %H:%M" };
                     let when = dt.format(fmt);
-                    Some(tf!("Live on {0}", when))
+                    Some(tf!("Live on {0}", when).into())
                 }
             })
             .unwrap_or_else(|| t("Scheduled live").into());
@@ -475,7 +479,7 @@ fn ensure_ai_probed(v: &VideoItem, s: &store::Settings, cx: &mut App) {
                 st.attempted.remove(&evicted_id);
             }
         }
-        st.queue.push_back((v.id.clone(), v.title.clone(), v.channel_name.clone()));
+        st.queue.push_back((v.id.clone(), v.title.to_string(), v.channel_name.to_string()));
         if st.active >= MAX_CONCURRENT {
             return;
         }
@@ -504,7 +508,7 @@ fn ensure_ai_probed(v: &VideoItem, s: &store::Settings, cx: &mut App) {
                     cx.spawn(async move |cx| {
                         cx.background_executor().timer(std::time::Duration::from_millis(120)).await;
                         AI_REDRAW_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
-                        cx.update(|cx| cx.refresh_windows());
+                        cx.update(crate::ui::app::notify_visible_pages);
                     })
                     .detach();
                 }
@@ -592,7 +596,7 @@ pub fn probe_upcoming_video_id(video_id: &str, cx: &mut App) {
                     cx.spawn(async move |cx| {
                         cx.background_executor().timer(std::time::Duration::from_millis(80)).await;
                         UP_REDRAW_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
-                        cx.update(|cx| cx.refresh_windows());
+                        cx.update(crate::ui::app::notify_visible_pages);
                     })
                     .detach();
                 }
@@ -602,7 +606,7 @@ pub fn probe_upcoming_video_id(video_id: &str, cx: &mut App) {
     .detach();
 }
 
-fn thumbnail_with(v: &VideoItem, url: String, w: Pixels, h: Pixels, radius: Pixels, s: &store::Settings, cx: &mut App) -> Div {
+fn thumbnail_with(v: &VideoItem, url: SharedString, w: Pixels, h: Pixels, radius: Pixels, s: &store::Settings, cx: &mut App) -> Div {
     ensure_ai_probed(v, s, cx);
     ensure_quality_probed(v, s, cx);
     ensure_upcoming_time_probed(v, cx);
@@ -633,10 +637,10 @@ fn thumbnail_with(v: &VideoItem, url: String, w: Pixels, h: Pixels, radius: Pixe
                     .object_fit(ObjectFit::Cover)
                     .into_any_element()
             } else {
-                let image = img(SharedString::from(url.clone())).size_full().rounded(radius).aspect_ratio(w / h).object_fit(ObjectFit::Cover);
+                let image = img(url.clone()).size_full().rounded(radius).aspect_ratio(w / h).object_fit(ObjectFit::Cover);
                 // a DeArrow frame the thumbnail service can't give falls back to YouTube's (#585)
                 if url != v.thumbnail && !v.thumbnail.is_empty() {
-                    let original = SharedString::from(v.thumbnail.clone());
+                    let original = v.thumbnail.clone();
                     image.with_fallback(move || img(original.clone()).size_full().rounded(radius).aspect_ratio(w / h).object_fit(ObjectFit::Cover).into_any_element()).into_any_element()
                 } else {
                     image.into_any_element()
@@ -861,9 +865,9 @@ fn video_menu_items_with(v: &VideoItem, save_to_watch_later: bool, extra_save_it
         }));
     }
     let title_copy = if store::settings_snapshot().dearrow_titles {
-        crate::api::services::branding_cached(&v.id).flatten().and_then(|b| b.title).unwrap_or_else(|| v.title.clone())
+        crate::api::services::branding_cached(&v.id).flatten().and_then(|b| b.title).unwrap_or_else(|| v.title.to_string())
     } else {
-        v.title.clone()
+        v.title.to_string()
     };
     if !title_copy.is_empty() {
         items.push(MenuItem::new("copy", t("Copy title"), move |_, cx| {
@@ -903,7 +907,7 @@ fn video_menu_items_with(v: &VideoItem, save_to_watch_later: bool, extra_save_it
                         tf!("Unpinned {0} from favorite channels", fav_name)
                     },
                 );
-                cx.refresh_windows();
+                crate::ui::app::notify_visible_pages_and_shell(cx);
             },
         ));
     }
@@ -916,7 +920,7 @@ fn video_menu_items_with(v: &VideoItem, save_to_watch_later: bool, extra_save_it
         items.push(MenuItem::new("thumbs-down", t("Not interested"), move |_, cx| not_interested(&v_ni, &token, cx)));
     }
     if let Some(cid) = v.channel_id.clone() {
-        let name = v.channel_name.clone();
+        let name = v.channel_name.to_string();
         items.push(MenuItem::new("ban", t("Don't recommend channel"), move |_, cx| {
             let (cid, name) = (cid.clone(), name.clone());
             store::update_settings(|s| {
@@ -925,7 +929,7 @@ fn video_menu_items_with(v: &VideoItem, save_to_watch_later: bool, extra_save_it
                 }
             });
             toast(cx, t("Channel blocked. Manage in Settings → Content filters"));
-            cx.refresh_windows();
+            crate::ui::app::notify_visible_pages(cx);
         }));
     }
     if is_watched_in_history(&v.id) {
@@ -933,7 +937,7 @@ fn video_menu_items_with(v: &VideoItem, save_to_watch_later: bool, extra_save_it
         items.push(MenuItem::new("eye-off", t("Remove from history"), move |_, cx| {
             store::history_remove(&id3);
             cx.default_global::<Watched>().0.remove(&id3);
-            cx.refresh_windows();
+            crate::ui::app::notify_visible_pages(cx);
         }));
     }
     if let Some(first) = items.get_mut(feed_start) {
@@ -948,7 +952,7 @@ const UNDO_TOAST: Duration = Duration::from_secs(5);
 
 /// Hides a video from feeds; the toast's Undo brings it back.
 fn hide_video(v: &VideoItem, cx: &mut App) {
-    let (id, title) = (v.id.clone(), v.title.clone());
+    let (id, title) = (v.id.clone(), v.title.to_string());
     if store::settings_snapshot().hidden_videos.iter().any(|(i, _)| *i == id) {
         return;
     }
@@ -961,13 +965,13 @@ fn hide_video(v: &VideoItem, cx: &mut App) {
     let undo_id = id.clone();
     let undo: WindowAction = Arc::new(move |_window, cx| unhide_video(&undo_id, cx));
     toast_with_actions_for(cx, t("Video hidden"), vec![(t("Undo").into(), undo)], UNDO_TOAST);
-    cx.refresh_windows();
+    crate::ui::app::notify_visible_pages(cx);
 }
 
 /// Takes a video back out of `hidden_videos` (the toast's Undo).
 fn unhide_video(id: &str, cx: &mut App) {
     store::update_settings(|s| s.hidden_videos.retain(|(v, _)| v != id));
-    cx.refresh_windows();
+    crate::ui::app::notify_visible_pages(cx);
 }
 
 /// youtube.com's "Not interested": sends the item's feedback token to the
@@ -975,7 +979,7 @@ fn unhide_video(id: &str, cx: &mut App) {
 /// the recommendation signal itself cannot be taken back.
 fn not_interested(v: &VideoItem, token: &str, cx: &mut App) {
     let Some(account) = crate::api::history::Account::current() else { return };
-    let (token, id, title) = (token.to_string(), v.id.clone(), v.title.clone());
+    let (token, id, title) = (token.to_string(), v.id.clone(), v.title.to_string());
     cx.spawn(async move |cx| {
         let result = blocking(move || account.feedback(&token)).await;
         cx.update(|cx| match result {
@@ -985,7 +989,7 @@ fn not_interested(v: &VideoItem, token: &str, cx: &mut App) {
                         s.hidden_videos.push((id.clone(), title));
                     }
                 });
-                cx.refresh_windows();
+                crate::ui::app::notify_visible_pages(cx);
             }
             Err(_) => toast(cx, t("Something went wrong")),
         });
@@ -1167,8 +1171,7 @@ fn watch_route(v: &VideoItem) -> Route {
     }
 }
 
-fn video_title(id: impl Into<ElementId>, title: String) -> Stateful<Div> {
-    let title = SharedString::from(title);
+fn video_title(id: impl Into<ElementId>, title: SharedString) -> Stateful<Div> {
     let full_title = title.clone();
     div()
         .id("video-title")
@@ -1372,7 +1375,7 @@ fn ensure_short_meta_probed(v: &VideoItem, st_cfg: &store::Settings, cx: &mut Ap
                     cx.spawn(async move |cx| {
                         cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
                         SM_REDRAW_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
-                        cx.update(|cx| cx.refresh_windows());
+                        cx.update(crate::ui::app::notify_visible_pages);
                     })
                     .detach();
                 }
@@ -1567,7 +1570,7 @@ pub fn compact_row(v: &VideoItem, thumb_size: Size<Pixels>, active: bool, on_cli
     let p = pal(cx);
     let (title, thumb) = branded_with(v, &s, cx);
     let thumb = if thumb == v.thumbnail {
-        v.compact_thumbnail.clone().unwrap_or(thumb)
+        v.compact_thumbnail.clone().map(SharedString::from).unwrap_or(thumb)
     } else {
         thumb
     };
@@ -1669,16 +1672,16 @@ pub fn channel_menu_items(c: &ChannelItem) -> Vec<MenuItem> {
                         tf!("Unpinned {0} from favorite channels", fav_name)
                     },
                 );
-                cx.refresh_windows();
+                crate::ui::app::notify_visible_pages_and_shell(cx);
             },
         )
         .divider(true),
     );
-    let (id, name) = (c.id.clone(), c.name.clone());
+    let (id, name) = (c.id.clone(), c.name.to_string());
     if store::is_blocked_channel(&c.id, &store::settings_snapshot()) {
         items.push(MenuItem::new("circle-check", t("Unblock channel"), move |_, cx| {
             store::update_settings(|s| s.blocked_channels.retain(|(i, _)| *i != id));
-            cx.refresh_windows();
+            crate::ui::app::notify_visible_pages(cx);
         }));
     } else {
         items.push(MenuItem::new("ban", t("Block channel (hide everywhere)"), move |_, cx| {
@@ -1688,7 +1691,7 @@ pub fn channel_menu_items(c: &ChannelItem) -> Vec<MenuItem> {
                 }
             });
             toast(cx, t("Channel blocked. Manage in Settings → Content filters"));
-            cx.refresh_windows();
+            crate::ui::app::notify_visible_pages(cx);
         }));
     }
     items
@@ -1801,7 +1804,7 @@ pub(crate) fn set_subscribed(c: &ChannelItem, on: bool, cx: &mut App) {
         toast(cx, tf!("Unsubscribed from {0}", c.name));
     }
     sync_subscription(c.id.clone(), on, cx);
-    cx.refresh_windows();
+    crate::ui::app::notify_visible_pages_and_shell(cx);
 }
 
 /// youtube.com's Subscribe button: black "Subscribe", grey "Subscribed" with a

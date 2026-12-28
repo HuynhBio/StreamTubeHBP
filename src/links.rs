@@ -89,7 +89,7 @@ pub fn forward_to_running(arg: &str) -> bool {
 /// portable zip; the installer registers them itself). Runs in the background.
 pub fn register_scheme() {
     #[cfg(windows)]
-    std::thread::spawn(|| {
+    crate::ui::spawn_blocking(|| {
         use std::process::Command;
         let Ok(exe) = std::env::current_exe() else { return };
         let key = r"HKCU\Software\Classes\streamtube";

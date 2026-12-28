@@ -115,6 +115,16 @@ pub fn one_line(text: &mut String) {
     *text = text.split(BREAKS).map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
 }
 
+/// Same as `one_line`, operating on a `SharedString` without allocating when already clean.
+pub fn one_line_shared(text: &mut gpui_kit::SharedString) {
+    const BREAKS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
+    if !text.contains(BREAKS) && text.trim().len() == text.len() {
+        return;
+    }
+    let cleaned = text.split(BREAKS).map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+    *text = cleaned.into();
+}
+
 /// Whether a video renderer carries the "Members only" badge (web lockups use
 /// `badgeStyle: BADGE_MEMBERS_ONLY`, TV tiles and old renderers
 /// `style: BADGE_STYLE_TYPE_MEMBERS_ONLY`; the label text is in the account's language).

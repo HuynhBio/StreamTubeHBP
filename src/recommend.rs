@@ -50,7 +50,7 @@ pub fn for_you() -> Vec<Item> {
         .iter()
         .map(|h| &h.video)
         .filter(|v| !v.is_short)
-        .filter(|v| channels.insert(v.channel_id.clone().unwrap_or_else(|| v.channel_name.clone())))
+        .filter(|v| channels.insert(v.channel_id.clone().unwrap_or_else(|| v.channel_name.to_string())))
         .collect();
     let mut seeds: Vec<String> = longs.iter().take(RECENT_SEEDS).map(|v| v.id.clone()).collect();
     {
@@ -105,7 +105,7 @@ pub fn for_you() -> Vec<Item> {
 }
 
 fn channel_key(v: &VideoItem) -> String {
-    v.channel_id.clone().filter(|id| !id.is_empty()).unwrap_or_else(|| v.channel_name.clone())
+    v.channel_id.clone().filter(|id| !id.is_empty()).unwrap_or_else(|| v.channel_name.to_string())
 }
 
 /// Keeps the order, but holds a channel's video back while that channel already

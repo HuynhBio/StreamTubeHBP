@@ -399,15 +399,14 @@ fn ensure_ticking(cx: &mut App) {
             cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
             let active = cx
                 .update(|cx| {
-                    cx.refresh_windows();
-                    let d = cx.default_global::<Downloads>();
-                    let active = d.jobs.lock().iter().any(|j| matches!(j.status, JobStatus::Queued | JobStatus::Running));
+                    let active = cx
+                        .try_global::<Downloads>()
+                        .is_some_and(|d| d.jobs.lock().iter().any(|j| matches!(j.status, JobStatus::Queued | JobStatus::Running)));
                     if !active {
-                        d.ticking = false;
-                    }
-                    if !active {
+                        cx.default_global::<Downloads>().ticking = false;
                         save_history(cx);
                     }
+                    crate::ui::app::notify_download_views(!active, cx);
                     active
                 });
             if !active {
@@ -1286,14 +1285,14 @@ fn open_with_default(info: &crate::api::types::StreamInfo, start: Option<u64>) -
 pub fn remove(id: u64, cx: &mut App) {
     cx.default_global::<Downloads>().jobs.lock().retain(|j| j.id != id || matches!(j.status, JobStatus::Running | JobStatus::Queued));
     save_history(cx);
-    cx.refresh_windows();
+    crate::ui::app::notify_download_views(true, cx);
 }
 
 /// Clears every finished/failed/cancelled entry.
 pub fn clear_history(cx: &mut App) {
     cx.default_global::<Downloads>().jobs.lock().retain(|j| matches!(j.status, JobStatus::Running | JobStatus::Queued));
     save_history(cx);
-    cx.refresh_windows();
+    crate::ui::app::notify_download_views(true, cx);
 }
 
 /// Deletes the downloaded file and removes the entry.
@@ -1405,13 +1404,28 @@ fn save_history(cx: &mut App) {
     }
 }
 
-/// Loads the saved download list at startup.
-pub fn load_history(cx: &mut App) {
-    let Some(raw) = store::kv_get(HISTORY_KEY) else { return };
-    let Ok(saved) = serde_json::from_str::<Vec<Saved>>(&raw) else { return };
+pub(crate) struct SavedHistory(Vec<Saved>);
+
+/// Reads and parses saved download history from SQLite (safe to call off the UI thread).
+pub(crate) fn read_saved_history() -> Option<SavedHistory> {
+    let raw = store::kv_get(HISTORY_KEY)?;
+    let saved = serde_json::from_str::<Vec<Saved>>(&raw).ok()?;
+    Some(SavedHistory(saved))
+}
+
+/// Merges previously saved download history into the `Downloads` global on the UI thread.
+pub(crate) fn apply_saved_history(SavedHistory(saved): SavedHistory, cx: &mut App) {
+    if saved.is_empty() {
+        return;
+    }
     let d = cx.default_global::<Downloads>();
     let mut jobs = d.jobs.lock();
+    let existing = std::mem::take(&mut *jobs);
+    let existing_ids: std::collections::HashSet<String> = existing.iter().map(|j| j.video.id.clone()).collect();
     for s in saved {
+        if existing_ids.contains(&s.video.id) {
+            continue;
+        }
         d.next += 1;
         jobs.push(Job {
             id: d.next,
@@ -1425,6 +1439,15 @@ pub fn load_history(cx: &mut App) {
             detail: String::new(),
             cancel: Arc::new(AtomicBool::new(false)),
         });
+    }
+    jobs.extend(existing);
+}
+
+/// Loads the saved download list at startup.
+#[allow(dead_code)]
+pub fn load_history(cx: &mut App) {
+    if let Some(saved) = read_saved_history() {
+        apply_saved_history(saved, cx);
     }
 }
 
@@ -1486,7 +1509,7 @@ fn repaint_while(flag: &'static AtomicBool, cx: &mut App) {
     cx.spawn(async move |cx| {
         while flag.load(Ordering::SeqCst) {
             cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
-            cx.update(|cx| cx.refresh_windows());
+            cx.update(|cx| crate::ui::app::notify_tool_download_views(false, cx));
         }
     })
     .detach();
@@ -1710,7 +1733,7 @@ pub fn fetch_ffmpeg(cx: &mut App) {
         FFMPEG_PCT.store(IDLE, Ordering::SeqCst);
         TOOLS_GEN.fetch_add(1, Ordering::SeqCst);
         cx.update(|cx| {
-            cx.refresh_windows();
+            crate::ui::app::notify_tool_download_views(true, cx);
             let pending: Vec<_> = std::mem::take(&mut *PENDING.lock());
             match res {
                 Ok(()) => {
@@ -1766,7 +1789,7 @@ pub fn fetch_ytdlp(cx: &mut App) {
         YTDLP_PCT.store(IDLE, Ordering::SeqCst);
         TOOLS_GEN.fetch_add(1, Ordering::SeqCst);
         cx.update(|cx| {
-            cx.refresh_windows();
+            crate::ui::app::notify_tool_download_views(true, cx);
             let pending: Vec<_> = std::mem::take(&mut *PENDING.lock());
             match res {
                 Ok(()) => {

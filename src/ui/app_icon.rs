@@ -159,7 +159,7 @@ fn update_shortcuts(accent: u32) {
         return;
     }
     let id = resource_id(accent);
-    std::thread::spawn(move || {
+    crate::ui::spawn_blocking(move || {
         // .lnk files are COM objects; PowerShell's WScript.Shell edits them simply
         let script = format!(
             r#"$exe = '{exe}'

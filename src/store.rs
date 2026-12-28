@@ -562,6 +562,9 @@ fn load_settings() -> Settings {
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
         .filter(|v| v.is_object());
     let raw = from_file.or_else(|| {
+        if !data_dir().join("streamtube.db").exists() {
+            return None;
+        }
         load_setting_json::<serde_json::Value>("settings").map(|v| match v {
             serde_json::Value::String(t) => serde_json::from_str(&t).unwrap_or(serde_json::Value::Null),
             v => v,
@@ -972,8 +975,19 @@ fn rebuild_into(old: &Connection, fresh: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+static DB: OnceLock<Mutex<Connection>> = OnceLock::new();
+
+/// Loads settings from `settings.json` without opening SQLite.
+pub fn init_settings() {
+    let _ = settings_snapshot();
+}
+
+/// Whether SQLite has finished initializing.
+pub fn db_ready() -> bool {
+    DB.get().is_some()
+}
+
 pub(crate) fn db() -> &'static Mutex<Connection> {
-    static DB: OnceLock<Mutex<Connection>> = OnceLock::new();
     DB.get_or_init(|| {
         let dir = data_dir();
         let conn = open_checked(&dir.join("streamtube.db"));
@@ -1280,13 +1294,18 @@ pub fn profiles() -> Vec<Profile> {
 pub fn create_profile(name: &str, color: u32) -> i64 {
     let conn = db().lock();
     let _ = conn.execute("INSERT INTO profiles(name, color) VALUES (?1, ?2)", params![name, color as i64]);
-    conn.last_insert_rowid()
+    let id = conn.last_insert_rowid();
+    drop(conn);
+    bump_generation();
+    id
 }
 
 pub fn delete_profile(id: i64) {
     let conn = db().lock();
     let _ = conn.execute("DELETE FROM profiles WHERE id=?1", [id]);
     let _ = conn.execute("DELETE FROM profile_channels WHERE profile_id=?1", [id]);
+    drop(conn);
+    bump_generation();
 }
 
 pub fn set_profile_channel(profile_id: i64, channel_id: &str, member: bool) {
@@ -1296,6 +1315,8 @@ pub fn set_profile_channel(profile_id: i64, channel_id: &str, member: bool) {
     } else {
         conn.execute("DELETE FROM profile_channels WHERE profile_id=?1 AND channel_id=?2", params![profile_id, channel_id])
     };
+    drop(conn);
+    bump_generation();
 }
 
 // ───────────────────────── feed cache ─────────────────────────
@@ -1441,6 +1462,7 @@ pub fn history_import_batch(entries: &[(VideoItem, i64, f64, f64)]) {
         eprintln!("streamtube: could not import watch history batch: {error}");
     } else {
         crate::feed::bump_status_generation();
+        bump_generation();
     }
 }
 
@@ -1465,6 +1487,7 @@ pub fn history_add(v: &VideoItem) {
         eprintln!("streamtube: could not save watch history: {error}");
     } else {
         crate::feed::bump_status_generation();
+        bump_generation();
     }
 }
 
@@ -1477,11 +1500,16 @@ pub fn history_fill_details(v: &VideoItem) {
     }
     let Ok(j) = serde_json::to_string(v) else { return };
     let conn = db().lock();
-    if let Err(error) = conn.execute(
+    match conn.execute(
         "UPDATE history SET json=?2 WHERE video_id=?1 AND json_extract(json, '$.title') = ''",
         params![v.id, j],
     ) {
-        eprintln!("streamtube: could not update watch history: {error}");
+        Ok(n) if n > 0 => {
+            drop(conn);
+            bump_generation();
+        }
+        Ok(_) => {}
+        Err(error) => eprintln!("streamtube: could not update watch history: {error}"),
     }
 }
 
@@ -1572,8 +1600,8 @@ pub fn history_list(query: &str, limit: usize) -> Vec<HistoryEntry> {
     let parse_row = |(j, t, p, d): (String, i64, f64, f64)| -> Option<HistoryEntry> {
         let mut v: VideoItem = serde_json::from_str(&j).ok()?;
         // entries saved before names were kept on one line
-        crate::api::json::one_line(&mut v.title);
-        crate::api::json::one_line(&mut v.channel_name);
+        crate::api::json::one_line_shared(&mut v.title);
+        crate::api::json::one_line_shared(&mut v.channel_name);
         Some(HistoryEntry { video: v, watched_at: t, progress: p, duration: d })
     };
     if q.is_empty() {
@@ -1782,6 +1810,7 @@ fn merge_remote_history(
         }
     }
     tx.commit()?;
+    bump_generation();
     Ok(())
 }
 
@@ -1801,6 +1830,7 @@ pub(crate) fn try_history_remove(video_id: &str) -> Result<()> {
     )?;
     tx.execute("DELETE FROM history WHERE video_id=?1", [video_id])?;
     tx.commit()?;
+    bump_generation();
     Ok(())
 }
 
@@ -1820,6 +1850,8 @@ pub fn history_clear() {
     })();
     if let Err(error) = result {
         eprintln!("streamtube: could not clear watch history: {error}");
+    } else {
+        bump_generation();
     }
 }
 
@@ -2025,6 +2057,7 @@ pub fn search_history_add(q: &str) {
         "INSERT INTO search_history VALUES (?1, ?2) ON CONFLICT(query) DO UPDATE SET at=excluded.at",
         params![q.trim(), crate::api::json::now()],
     );
+    bump_generation();
 }
 
 pub fn search_history(prefix: &str, limit: usize) -> Vec<String> {
@@ -2048,15 +2081,21 @@ pub fn search_history_merge_remote(q: &str, at: i64) -> bool {
     if crate::incognito::active() || !settings_snapshot().search_history_enabled || q.trim().is_empty() {
         return false;
     }
-    db().lock().execute("INSERT OR IGNORE INTO search_history VALUES (?1, ?2)", params![q.trim(), at]).map(|n| n > 0).unwrap_or(false)
+    let inserted = db().lock().execute("INSERT OR IGNORE INTO search_history VALUES (?1, ?2)", params![q.trim(), at]).map(|n| n > 0).unwrap_or(false);
+    if inserted {
+        bump_generation();
+    }
+    inserted
 }
 
 pub fn search_history_remove(q: &str) {
     let _ = db().lock().execute("DELETE FROM search_history WHERE query=?1", [q]);
+    bump_generation();
 }
 
 pub fn search_history_clear() {
     let _ = db().lock().execute("DELETE FROM search_history", []);
+    bump_generation();
 }
 
 // ───────────────────────── local playlists ─────────────────────────
@@ -2086,7 +2125,7 @@ pub fn playlists() -> Vec<LocalPlaylist> {
             name: r.get(1)?,
             protected: r.get::<_, i64>(2)? != 0,
             count: r.get::<_, i64>(3)? as usize,
-            thumbnail: j.and_then(|j| serde_json::from_str::<VideoItem>(&j).ok()).map(|v| v.thumbnail),
+            thumbnail: j.and_then(|j| serde_json::from_str::<VideoItem>(&j).ok()).map(|v| v.thumbnail.to_string()),
         })
     })
     .unwrap()
@@ -2152,6 +2191,8 @@ pub fn playlist_add(id: i64, v: &VideoItem) {
             params![id, v.id, j, crate::api::json::now(), pos],
         );
     }
+    drop(conn);
+    bump_generation();
 }
 
 pub fn playlist_remove(id: i64, video_id: &str) {
@@ -2159,6 +2200,7 @@ pub fn playlist_remove(id: i64, video_id: &str) {
         "DELETE FROM playlist_items WHERE playlist_id=?1 AND video_id=?2",
         params![id, video_id],
     );
+    bump_generation();
 }
 
 pub fn playlist_contains(id: i64, video_id: &str) -> bool {
@@ -2193,6 +2235,8 @@ pub fn playlist_move(id: i64, video_id: &str, delta: i64) {
         }
         let _ = tx.commit();
     }
+    drop(conn);
+    bump_generation();
 }
 
 pub fn saved_playlists() -> Vec<crate::api::types::PlaylistItem> {
@@ -2215,6 +2259,8 @@ pub fn save_playlist(p: &crate::api::types::PlaylistItem, save: bool) {
     } else {
         conn.execute("DELETE FROM saved_playlists WHERE playlist_id=?1", [&p.id])
     };
+    drop(conn);
+    bump_generation();
 }
 
 pub fn is_playlist_saved(id: &str) -> bool {
@@ -2247,6 +2293,7 @@ pub fn set_channel_speed(channel_id: &str, speed: f64) {
         "INSERT INTO channel_speed VALUES (?1, ?2) ON CONFLICT(channel_id) DO UPDATE SET speed=excluded.speed",
         params![channel_id, speed],
     );
+    bump_generation();
 }
 
 pub fn speed_reset_available(channel_id: &str) -> bool {
@@ -2255,6 +2302,20 @@ pub fn speed_reset_available(channel_id: &str) -> bool {
 
 pub fn clear_channel_speed(channel_id: &str) {
     let _ = db().lock().execute("DELETE FROM channel_speed WHERE channel_id=?1", [channel_id]);
+    bump_generation();
+}
+
+/// Lightweight row counts for Settings → Privacy, network & data.
+pub fn data_counts() -> (usize, usize, usize) {
+    let conn = db().lock();
+    let count = |sql: &str| -> usize {
+        conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0).max(0) as usize
+    };
+    (
+        count("SELECT COUNT(*) FROM subscriptions"),
+        count("SELECT COUNT(*) FROM history"),
+        count("SELECT COUNT(*) FROM playlists"),
+    )
 }
 
 // ───────────────────────── content filter ─────────────────────────

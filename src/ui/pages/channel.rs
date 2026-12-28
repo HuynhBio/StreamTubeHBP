@@ -32,6 +32,10 @@ pub struct ChannelPage {
     serial: u64,
     /// the channel description is shown in full
     about_open: bool,
+    subscribed: bool,
+    channel_speed: Option<f64>,
+    meta_key: Option<(u64, String)>,
+    meta_requested: Option<(u64, String)>,
     _sub: Subscription,
 }
 
@@ -59,6 +63,7 @@ impl ChannelPage {
         if !crate::incognito::active() && store::is_subscribed(&id) {
             store::mark_channel_seen(&id);
         }
+        let init_id = id.clone();
         let mut s = Self {
             id,
             data: Load::Loading,
@@ -74,10 +79,42 @@ impl ChannelPage {
             searching: None,
             serial: 0,
             about_open: false,
+            subscribed: false,
+            channel_speed: None,
+            meta_key: None,
+            meta_requested: None,
             _sub: sub,
         };
+        s.ensure_channel_meta(&init_id, cx);
         s.load(cx);
         s
+    }
+
+    fn ensure_channel_meta(&mut self, channel_id: &str, cx: &mut Context<Self>) {
+        let key = (store::generation(), channel_id.to_string());
+        if self.meta_key.as_ref() == Some(&key) || self.meta_requested.as_ref() == Some(&key) {
+            return;
+        }
+        self.meta_requested = Some(key.clone());
+        let cid = key.1.clone();
+        cx.spawn(async move |this, cx| {
+            let (subscribed, speed) = cx
+                .background_executor()
+                .spawn(async move { (store::is_subscribed(&cid), store::channel_speed(&cid)) })
+                .await;
+            let _ = this.update(cx, |t, cx| {
+                if t.meta_requested.as_ref() == Some(&key) {
+                    t.meta_requested = None;
+                }
+                if t.meta_key.as_ref().is_none_or(|k| k.0 <= key.0 || k.1 != key.1) {
+                    t.subscribed = subscribed;
+                    t.channel_speed = speed;
+                    t.meta_key = Some(key);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -310,8 +347,9 @@ impl Render for ChannelPage {
             Load::Ready(d) => d.clone(),
         };
         let s = store::settings_snapshot();
-        let subscribed = store::is_subscribed(&d.info.id);
-        let speed = store::channel_speed(&d.info.id);
+        self.ensure_channel_meta(&d.info.id, cx);
+        let subscribed = self.subscribed;
+        let speed = self.channel_speed;
         let info2 = d.info.clone();
         let header = div()
             .flex()

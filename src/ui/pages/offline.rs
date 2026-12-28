@@ -151,8 +151,27 @@ impl OfflinePage {
                         .rounded_full()
                         .overflow_hidden()
                         .bg(free_color)
-                        .when(off_frac > 0.0, |d| d.child(div().h_full().w(relative(off_frac)).min_w(px(5.)).bg(off_color)))
-                        .when(other_frac > 0.0, |d| d.child(div().h_full().w(relative(other_frac)).bg(other_color))),
+                        .when(off_frac > 0.0, |d| {
+                            d.child(
+                                div()
+                                    .h_full()
+                                    .w(relative(off_frac))
+                                    .min_w(px(5.))
+                                    .rounded_l_full()
+                                    .when(other_frac <= 0.0 && off_frac >= 0.995, |d| d.rounded_r_full())
+                                    .bg(off_color),
+                            )
+                        })
+                        .when(other_frac > 0.0, |d| {
+                            d.child(
+                                div()
+                                    .h_full()
+                                    .w(relative(other_frac))
+                                    .when(off_frac <= 0.0, |d| d.rounded_l_full())
+                                    .when(off_frac + other_frac >= 0.995, |d| d.rounded_r_full())
+                                    .bg(other_color),
+                            )
+                        }),
                 )
                 .child(tiles)
                 .into_any_element()
@@ -464,7 +483,7 @@ impl Render for OfflinePage {
                         .object_fit(ObjectFit::Cover)
                         .into_any_element()
                 } else {
-                    img(SharedString::from(item.video.thumbnail.clone()))
+                    img(item.video.thumbnail.clone())
                         .size_full()
                         .aspect_ratio(16. / 9.)
                         .rounded(radius)

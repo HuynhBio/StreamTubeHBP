@@ -477,8 +477,8 @@ fn fill_avatars(page: &mut Page) {
                     c.entry(format!("id:{id}")).or_insert_with(|| a.clone());
                 }
                 (Some(id), None) if !c.contains_key(&format!("id:{id}")) && !by_id.contains(id) => by_id.push(id.clone()),
-                (None, _) if !v.channel_name.is_empty() && !c.contains_key(&name_key(&v.channel_name)) && !by_name.contains(&v.channel_name) => {
-                    by_name.push(v.channel_name.clone())
+                (None, _) if !v.channel_name.is_empty() && !c.contains_key(&name_key(&v.channel_name)) && !by_name.iter().any(|n: &String| n.as_str() == v.channel_name.as_ref()) => {
+                    by_name.push(v.channel_name.to_string())
                 }
                 _ => {}
             }
@@ -668,7 +668,7 @@ pub fn subscribed_channels() -> Result<Vec<ChannelItem>> {
         }
         let name = t.get("title").map(crate::api::json::text).unwrap_or_default();
         let avatar = t.get("thumbnail").and_then(crate::api::json::best_thumb);
-        out.push(ChannelItem { id: id.to_string(), name, avatar, ..Default::default() });
+        out.push(ChannelItem { id: id.to_string(), name: name.into(), avatar, ..Default::default() });
     }
     Ok(out)
 }
@@ -874,7 +874,7 @@ pub fn playlist(playlist_id: &str) -> Result<PlaylistPage> {
             _ => None,
         })
         .collect();
-    info.thumbnail = videos.first().map(|v| v.thumbnail.clone());
+    info.thumbnail = videos.first().map(|v| v.thumbnail.to_string());
     info.first_video_id = videos.first().map(|v| v.id.clone());
     Ok(PlaylistPage { info, description: None, videos, continuation: page.continuation })
 }

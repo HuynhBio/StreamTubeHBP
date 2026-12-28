@@ -141,7 +141,7 @@ fn recently_uploaded() -> anyhow::Result<Vec<Item>> {
         .map(|(ts, mut v)| {
             // a saved feed keeps the "2 days ago" it was fetched with; say it from
             // the upload time instead, so the dates match the order
-            v.published_text = Some(crate::api::json::relative_from_ts(ts));
+            v.published_text = Some(crate::api::json::relative_from_ts(ts).into());
             Item::Video(v)
         })
         .collect())
@@ -338,14 +338,38 @@ impl HomePage {
             return;
         }
         // at startup, show the last feed right away instead of a spinner
+        let want_cache = chip == 0 && !crate::incognito::active() && !STARTED.swap(true, std::sync::atomic::Ordering::SeqCst);
         let mut from_cache = false;
-        if chip == 0 && !crate::incognito::active() && !STARTED.swap(true, std::sync::atomic::Ordering::SeqCst)
-            && let Some(items) = cached_home() {
-                self.items = Load::Ready(Arc::new(dedup_items(items)));
-                from_cache = true;
+        let mut defer_cache = false;
+        if want_cache {
+            if store::db_ready() {
+                if let Some(items) = cached_home() {
+                    self.items = Load::Ready(Arc::new(dedup_items(items)));
+                    from_cache = true;
+                }
+            } else {
+                defer_cache = true;
             }
-        let shown_at = std::time::Instant::now();
+        }
+        let mut shown_at = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
+            if defer_cache {
+                let cached = cx.background_executor().spawn(async move { cached_home() }).await;
+                if let Some(items) = cached {
+                    let applied = this.update(cx, |this, cx| {
+                        if this.serial != serial || !matches!(this.items, Load::Loading) {
+                            return false;
+                        }
+                        this.items = Load::Ready(Arc::new(dedup_items(items)));
+                        cx.notify();
+                        true
+                    });
+                    if applied.unwrap_or(false) {
+                        from_cache = true;
+                        shown_at = std::time::Instant::now();
+                    }
+                }
+            }
             let res = blocking(move || -> anyhow::Result<(Vec<Item>, Option<String>)> {
                 if chip == 0 && crate::api::web::connected() {
                     // the account's home feed exactly as youtube.com builds it

@@ -1,4 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod ai_detect;
 mod api;
 mod assets;
@@ -33,12 +37,30 @@ pub const APP_VERSION: &str = "HuynhBioPatch-0.0.2";
 
 use gpui_kit::*;
 
+fn window_bounds_file() -> std::path::PathBuf {
+    store::data_dir().join("window.json")
+}
+
+fn read_saved_window_json() -> Option<serde_json::Value> {
+    if let Ok(raw) = std::fs::read_to_string(window_bounds_file())
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
+    {
+        return Some(v);
+    }
+    // One-time fallback for profiles upgraded from SQLite-only window storage.
+    if !store::data_dir().join("streamtube.db").exists() {
+        return None;
+    }
+    let raw = store::kv_get("window")?;
+    let v = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+    let _ = std::fs::write(window_bounds_file(), raw);
+    Some(v)
+}
+
 /// Window placement from the last session (bounds, display, maximized), or a
 /// centered default sized to the screen.
 fn saved_window_placement(cx: &App) -> (WindowBounds, Option<DisplayId>) {
-    if let Some(v) =
-        store::kv_get("window").and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-    {
+    if let Some(v) = read_saved_window_json() {
         let f = |k: &str| v.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
         let (w, h) = (f("w"), f("h"));
         if w >= 640.0 && h >= 400.0 {
@@ -91,7 +113,11 @@ pub fn save_window_bounds(window: &Window, cx: &App) {
         "maximized": maximized,
         "display": display,
     });
-    store::kv_set("window", &v.to_string());
+    let json = v.to_string();
+    let _ = std::fs::write(window_bounds_file(), &json);
+    if store::db_ready() {
+        store::kv_set("window", &json);
+    }
 }
 
 struct WatchHistoryFlushed;
@@ -133,7 +159,7 @@ fn main() {
     if !display::relaunched() && links::forward_to_running(&arg) {
         return;
     }
-    store::init();
+    store::init_settings();
     api::web::sweep_cookie_files();
     perf::mark("store");
     display::choose();
@@ -185,6 +211,7 @@ fn main() {
                 low_power_frame_interval: None,
                 ..Default::default()
             };
+            let mut primary_app = None;
             gpui_kit::open_window(opts, cx, |window, cx| {
                 ui::apply_theme(Some(window), cx);
                 #[cfg(windows)]
@@ -192,11 +219,16 @@ fn main() {
                 #[cfg(target_os = "linux")]
                 mpris::init(cx);
                 let app = cx.new(|cx| ui::app::AppView::new(window, cx));
-                cx.new(|_| ui::app::Shell::new(app))
+                primary_app = Some(app.clone());
+                cx.new(|cx| ui::app::Shell::new(app, cx))
             })
             .expect("failed to open window");
             perf::mark("window open");
-            ui::app_icon::apply(cx);
+            if let Some(app) = primary_app {
+                ui::app::start_deferred_startup(app, cx);
+            } else {
+                ui::app_icon::apply(cx);
+            }
             if !store::is_portable() {
                 links::register_scheme();
             }

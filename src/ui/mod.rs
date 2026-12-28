@@ -359,7 +359,8 @@ impl Pal {
         let surface_1 = surface_1.opacity(s1_a);
         let surface_2 = surface_2.opacity(s2_a);
         let surface_3 = surface_3.opacity(s3_a);
-        let surface_overlay = surface_overlay.opacity(overlay_a);
+        let mut surface_overlay = surface_overlay;
+        surface_overlay.a = overlay_a;
 
         let mut accent_hsla: Hsla = rgb(accent).into();
         let mut accent_soft = rgba_alpha(accent, 0.14);
@@ -770,6 +771,14 @@ fn submit_blocking(job: Box<dyn FnOnce() + Send>) {
     }
 }
 
+/// Runs a fire-and-forget blocking task on the shared bounded worker pool.
+pub(crate) fn spawn_blocking(f: impl FnOnce() + Send + 'static) {
+    let incog = crate::incognito::active();
+    submit_blocking(Box::new(move || {
+        crate::incognito::with_scope(incog, f);
+    }));
+}
+
 /// Like [`blocking`], returning `None` if the worker panicked instead of suspending.
 fn blocking_try<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> impl std::future::Future<Output = Option<T>> {
     let incog = crate::incognito::active();
@@ -907,12 +916,10 @@ pub fn toast_with_actions_for(
     if t.items.len() > 4 {
         t.items.remove(0);
     }
-    cx.refresh_windows();
     cx.spawn(async move |cx| {
         cx.background_executor().timer(life).await;
         cx.update(|cx| {
             cx.default_global::<Toasts>().items.retain(|x| x.id != id);
-            cx.refresh_windows();
         });
     })
     .detach();

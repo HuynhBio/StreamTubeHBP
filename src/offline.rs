@@ -90,6 +90,42 @@ static NETWORK_OFFLINE: AtomicBool = AtomicBool::new(false);
 static NET_MONITOR_STARTED: AtomicBool = AtomicBool::new(false);
 static NET_UI_WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
 
+struct NetSignal {
+    state: Mutex<NetSignalState>,
+    cv: parking_lot::Condvar,
+}
+
+struct NetSignalState {
+    recheck_now: bool,
+    ui_tx: Option<futures::channel::mpsc::UnboundedSender<bool>>,
+}
+
+fn net_signal() -> &'static NetSignal {
+    static SIG: std::sync::OnceLock<NetSignal> = std::sync::OnceLock::new();
+    SIG.get_or_init(|| NetSignal {
+        state: Mutex::new(NetSignalState {
+            recheck_now: false,
+            ui_tx: None,
+        }),
+        cv: parking_lot::Condvar::new(),
+    })
+}
+
+fn update_network_offline(offline: bool) {
+    let prev = NETWORK_OFFLINE.swap(offline, Ordering::AcqRel);
+    if prev != offline {
+        let sig = net_signal();
+        let st = sig.state.lock();
+        if let Some(tx) = &st.ui_tx {
+            let _ = tx.unbounded_send(offline);
+        }
+        drop(st);
+        if offline {
+            sig.cv.notify_one();
+        }
+    }
+}
+
 /// Returns `true` when the last connectivity check or request indicated no internet access.
 pub fn is_network_offline() -> bool {
     NETWORK_OFFLINE.load(Ordering::Relaxed)
@@ -97,19 +133,25 @@ pub fn is_network_offline() -> bool {
 
 /// Updates the cached offline network state immediately (called by playback/page loaders).
 pub fn set_network_offline(offline: bool) {
-    NETWORK_OFFLINE.store(offline, Ordering::Relaxed);
+    update_network_offline(offline);
 }
 
 fn probe_online() -> bool {
     crate::api::http::probe_connectivity()
 }
 
-/// Triggers an immediate one-shot connectivity check on a background thread.
+/// Triggers an immediate one-shot connectivity check without spawning extra threads.
 pub fn recheck_network() {
-    let _ = std::thread::Builder::new().name("offline-net-recheck".into()).spawn(|| {
-        let online = probe_online();
-        NETWORK_OFFLINE.store(!online, Ordering::Relaxed);
-    });
+    if NET_MONITOR_STARTED.load(Ordering::Acquire) {
+        let sig = net_signal();
+        sig.state.lock().recheck_now = true;
+        sig.cv.notify_one();
+    } else {
+        crate::ui::spawn_blocking(|| {
+            let online = probe_online();
+            update_network_offline(!online);
+        });
+    }
 }
 
 fn start_network_monitor() {
@@ -117,10 +159,33 @@ fn start_network_monitor() {
         return;
     }
     let _ = std::thread::Builder::new().name("offline-net-probe".into()).spawn(|| {
+        const ONLINE_MIN: std::time::Duration = std::time::Duration::from_secs(15);
+        const ONLINE_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+        const OFFLINE_MIN: std::time::Duration = std::time::Duration::from_secs(5);
+        const OFFLINE_MAX: std::time::Duration = std::time::Duration::from_secs(15);
+
+        let mut wait = ONLINE_MIN;
         loop {
             let online = probe_online();
-            NETWORK_OFFLINE.store(!online, Ordering::Relaxed);
-            std::thread::sleep(std::time::Duration::from_secs(5));
+            update_network_offline(!online);
+
+            wait = if online {
+                if wait < ONLINE_MIN { ONLINE_MIN } else { (wait * 2).min(ONLINE_MAX) }
+            } else if wait > OFFLINE_MAX {
+                OFFLINE_MIN
+            } else {
+                (wait * 2).min(OFFLINE_MAX)
+            };
+
+            let sig = net_signal();
+            let mut st = sig.state.lock();
+            if !st.recheck_now {
+                sig.cv.wait_for(&mut st, wait);
+            }
+            if st.recheck_now {
+                st.recheck_now = false;
+                wait = if is_network_offline() { OFFLINE_MIN } else { ONLINE_MIN };
+            }
         }
     });
 }
@@ -130,18 +195,15 @@ fn start_network_ui_watcher(cx: &mut App) {
         return;
     }
     cx.set_global(NetworkStatus);
+    let (tx, mut rx) = futures::channel::mpsc::unbounded::<bool>();
+    net_signal().state.lock().ui_tx = Some(tx);
     cx.spawn(async move |cx| {
-        let mut last = is_network_offline();
-        loop {
-            cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
-            let now = is_network_offline();
-            if now != last {
-                last = now;
-                cx.update(|cx| {
-                    cx.set_global(NetworkStatus);
-                    crate::ui::app::refresh_all_pages(cx);
-                });
-            }
+        use futures::StreamExt;
+        while rx.next().await.is_some() {
+            cx.update(|cx| {
+                cx.set_global(NetworkStatus);
+                crate::ui::app::refresh_all_pages(cx);
+            });
         }
     })
     .detach();
@@ -202,16 +264,25 @@ pub fn offline_dir() -> PathBuf {
     }
 }
 
-pub fn load_library(cx: &mut App) {
+pub(crate) struct LoadedOfflineLibrary {
+    items: Vec<OfflineItem>,
+    next: u64,
+}
+
+/// Initializes offline globals and connectivity watchers without blocking on SQLite or disk I/O.
+pub(crate) fn init_watchers(cx: &mut App) {
+    cx.default_global::<OfflineLibrary>();
     start_network_monitor();
     start_network_ui_watcher(cx);
+}
+
+/// Reads the saved offline library from SQLite and verifies local files on disk (off the UI thread).
+pub(crate) fn scan_saved_library() -> LoadedOfflineLibrary {
     let raw = store::kv_get("offline_library").unwrap_or_default();
     let stored: Vec<StoredOfflineItem> = serde_json::from_str(&raw).unwrap_or_default();
     let cur_dir = offline_dir();
     let portable = store::is_portable();
-    let lib = cx.default_global::<OfflineLibrary>();
-    let mut items = lib.items.lock();
-    items.clear();
+    let mut items = Vec::with_capacity(stored.len());
     let mut next = 1u64;
     for s in stored {
         let resolved_path = if Path::new(&s.path).is_file() {
@@ -250,9 +321,38 @@ pub fn load_library(cx: &mut App) {
         });
         next += 1;
     }
+    LoadedOfflineLibrary { items, next }
+}
+
+/// Merges a scanned offline library into the `OfflineLibrary` global on the UI thread.
+pub(crate) fn apply_loaded_library(loaded: LoadedOfflineLibrary, cx: &mut App) {
+    let lib = cx.default_global::<OfflineLibrary>();
+    let mut items = lib.items.lock();
+    if items.is_empty() {
+        *items = loaded.items;
+    } else {
+        let existing = std::mem::take(&mut *items);
+        let existing_ids: std::collections::HashSet<String> = existing.iter().map(|it| it.video.id.clone()).collect();
+        for mut it in loaded.items {
+            if !existing_ids.contains(&it.video.id) {
+                lib.next = lib.next.max(it.id);
+                it.id = lib.next;
+                lib.next += 1;
+                items.push(it);
+            }
+        }
+        items.extend(existing);
+    }
     sync_index(&items);
     drop(items);
-    lib.next = next;
+    lib.next = lib.next.max(loaded.next);
+}
+
+#[allow(dead_code)]
+pub fn load_library(cx: &mut App) {
+    init_watchers(cx);
+    let loaded = scan_saved_library();
+    apply_loaded_library(loaded, cx);
 }
 
 fn save_library(cx: &App) {
@@ -387,7 +487,7 @@ fn cache_thumbnail(video: &VideoItem, dir: &Path) -> Option<String> {
     let url = if video.thumbnail.is_empty() {
         crate::api::innertube::default_thumb(&video.id)
     } else {
-        video.thumbnail.clone()
+        video.thumbnail.to_string()
     };
     let thumbs_dir = dir.join("thumbs");
     std::fs::create_dir_all(&thumbs_dir).ok()?;
@@ -473,7 +573,7 @@ pub fn save_video(video: VideoItem, cx: &mut App) {
     } else {
         toast(cx, tf!("Saving for offline: {0}", video.title));
     }
-    cx.refresh_windows();
+    crate::ui::app::notify_offline_views(true, cx);
 
     let (done_tx, done_rx) = futures::channel::oneshot::channel::<Result<String, String>>();
     let title_done = video.title.clone();
@@ -486,7 +586,7 @@ pub fn save_video(video: VideoItem, cx: &mut App) {
                     Err(e) if e != "cancelled" => toast(cx, tf!("Offline save failed: {0}", e)),
                     Err(_) => {}
                 }
-                cx.refresh_windows();
+                crate::ui::app::notify_offline_views(true, cx);
             });
         }
     })
@@ -561,17 +661,17 @@ fn ensure_ticking(cx: &mut App) {
         loop {
             cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
             let active = cx.update(|cx| {
-                cx.refresh_windows();
-                let lib = cx.default_global::<OfflineLibrary>();
-                let active = lib
-                    .items
-                    .lock()
-                    .iter()
-                    .any(|it| matches!(it.status, OfflineStatus::Queued | OfflineStatus::Downloading));
+                let active = cx.try_global::<OfflineLibrary>().is_some_and(|lib| {
+                    lib.items
+                        .lock()
+                        .iter()
+                        .any(|it| matches!(it.status, OfflineStatus::Queued | OfflineStatus::Downloading))
+                });
                 if !active {
-                    lib.ticking = false;
+                    cx.default_global::<OfflineLibrary>().ticking = false;
                     save_library(cx);
                 }
+                crate::ui::app::notify_offline_views(!active, cx);
                 active
             });
             if !active {
@@ -590,7 +690,7 @@ pub fn cancel(id: u64, cx: &mut App) {
             it.status = OfflineStatus::Cancelled;
         }
     }
-    cx.refresh_windows();
+    crate::ui::app::notify_offline_views(true, cx);
 }
 
 pub fn delete(id: u64, cx: &mut App) {
@@ -611,7 +711,7 @@ pub fn delete(id: u64, cx: &mut App) {
         }
     }
     save_library(cx);
-    cx.refresh_windows();
+    crate::ui::app::notify_offline_views(true, cx);
 }
 
 pub fn remove(id: u64, cx: &mut App) {
@@ -619,7 +719,7 @@ pub fn remove(id: u64, cx: &mut App) {
         lib.items.lock().retain(|it| it.id != id);
     }
     save_library(cx);
-    cx.refresh_windows();
+    crate::ui::app::notify_offline_views(true, cx);
 }
 
 pub fn clear_all(cx: &mut App) {
@@ -644,7 +744,7 @@ pub fn clear_all(cx: &mut App) {
         *items = kept;
     }
     save_library(cx);
-    cx.refresh_windows();
+    crate::ui::app::notify_offline_views(true, cx);
 }
 
 fn move_file_cross_device(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -669,7 +769,7 @@ pub fn delete_all_and_set_dir(new_dir: String, cx: &mut App) {
     clear_all(cx);
     store::update_settings(|s| s.offline_dir = new_dir);
     toast(cx, translate("Deleted old offline videos and updated folder"));
-    cx.refresh_windows();
+    crate::ui::app::notify_offline_views(true, cx);
 }
 
 /// Moves all saved offline videos (including sidecar subtitles and cached thumbnails)
@@ -694,11 +794,11 @@ pub fn move_all_to_dir(new_dir: String, cx: &mut App) {
 
     store::update_settings(|s| s.offline_dir = new_dir);
     if jobs.is_empty() {
-        cx.refresh_windows();
+        crate::ui::app::notify_offline_views(true, cx);
         return;
     }
     toast(cx, translate("Moving offline videos…"));
-    cx.refresh_windows();
+    crate::ui::app::notify_offline_views(true, cx);
 
     cx.spawn(async move |cx| {
         let moved = crate::ui::blocking(move || {
@@ -760,7 +860,7 @@ pub fn move_all_to_dir(new_dir: String, cx: &mut App) {
             }
             save_library(cx);
             toast(cx, tf!("Moved {0} offline videos to new folder", ok_count));
-            cx.refresh_windows();
+            crate::ui::app::notify_offline_views(true, cx);
         });
     })
     .detach();

@@ -7,7 +7,7 @@ Read-only audit of startup latency and hardware usage (CPU, GPU, RAM) across the
 | Severity | Area | Top Issues |
 |---|---|---|
 | **High** | Startup Blockers | Synchronous SQLite `PRAGMA quick_check(1)` + schema/migration (`src/main.rs:147`, `src/store.rs:849-851`); synchronous N×3 filesystem `stat()` in `offline::load_library` (`src/ui/app.rs:2875`, `src/offline.rs:205-256`); synchronous full `history` table scan in `store::progress_map()` (`src/ui/app.rs:2876`). |
-| **High** | Render & GPU | Global `cx.refresh_windows()` storms every 250–500 ms during downloads (`src/downloads.rs:402,1489`, `src/offline.rs:564`) and on metadata arrivals (`src/ui/cards.rs:76,291,507,595,1375`); synchronous SQLite queries + JSON parsing inside `render()` (`src/ui/pages/library.rs:234,306,419,471-472`, `src/ui/pages/subscriptions.rs:276,293,675,740`); non-virtualized dynamic lists (`playlist.rs`, `library.rs`, `watch.rs` chat/related/queue, `subscriptions.rs` manager); `PlayerView::render` cloning `VideoItem` at 60 FPS (`src/player/view.rs:735`). |
+| **High** | Render & GPU | Global `cx.refresh_windows()` storms every 250–500 ms during downloads (`src/downloads.rs:402,1489`, `src/offline.rs:564`) and on metadata arrivals (`src/ui/cards.rs:76,291,507,595,1375`); synchronous SQLite queries + JSON parsing inside `render()` (`src/ui/pages/library.rs:234,306,419,471-472`, `src/ui/pages/subscriptions.rs:276,293,675,740`); non-virtualized dynamic lists (`playlist.rs`, `library.rs`, `watch.rs` chat/related/queue, `subscriptions.rs` manager); `PlayerView::render` cloning `VideoItem` at 60 FPS (`src/player/view.rs:731`). |
 | **Medium** | Async / Threads | No direct `tokio` runtime in `src/`, but `tokio`/`hyper`/`quinn` are pulled transitively via `gpui-kit` → `gpui-kit-assets` → `gpui-pre-reqwest`; overlapping custom thread pools (`src/ui/mod.rs:668-735`, `src/ui/image_cache.rs:81-98`) + 64 direct `std::thread::spawn` sites + permanent 5 s connectivity polling thread (`src/offline.rs:119-125`). |
 | **Medium** | Memory & Build | `VideoItem`/`Comment`/`ChannelItem` use `String` instead of `SharedString`/`Arc<str>` (`src/api/types.rs:4-184`), forcing per-frame allocations; `SidebarData` deep-cloned on every `AppView::render` (`src/ui/app.rs:6536`); `[profile.release]` missing `codegen-units = 1`, `strip = true`, `panic = "abort"`; no `mimalloc` global allocator. |
 
@@ -115,7 +115,7 @@ Read-only audit of startup latency and hardware usage (CPU, GPU, RAM) across the
 
 ### 3.4 Heavy Per-Frame Allocations in 60 FPS `PlayerView::render` and `AppView::render`
 - **Location**:
-  - `src/player/view.rs:732-735` — clones `pl.upcoming`, `pl.error`, and **`pl.video.clone()`** (a `VideoItem` with ~16 heap-allocated `String`/`Vec` fields) on **every decoded video frame (up to 60×/sec)**.
+  - `src/player/view.rs:728-731` — clones `pl.upcoming`, `pl.error`, and **`pl.video.clone()`** (a `VideoItem` with ~16 heap-allocated `String`/`Vec` fields) on **every decoded video frame (up to 60×/sec)**.
   - `src/ui/app.rs:6533-6549` — `sidebar_data()` returns `c.clone()` (deep-cloning `Vec<Subscription>`, `Vec<LocalPlaylist>`, and `HashMap` of channel statuses) on **every `AppView::render()`**.
   - `src/ui/cards.rs:636-640` (and throughout `cards.rs`) — allocates `SharedString::from(url.clone())`, `format!("...")` IDs, and `store::settings_snapshot()` per card per frame.
 - **Severity**: **High** (`PlayerView::render` at 60 FPS), **Medium** (`sidebar_data`, `cards.rs`)
@@ -125,7 +125,7 @@ Read-only audit of startup latency and hardware usage (CPU, GPU, RAM) across the
   - Change `AppView::sidebar_cache` from `Option<SidebarData>` to `Option<Arc<SidebarData>>` so `sidebar_data()` is an O(1) `Arc::clone`.
 
 ### 3.5 GPU Shadow Layers on Frequent Overlays
-- **Location**: `src/player/view.rs:1238, 1543, 1781, 1813, 2147, 2969, 3002, 3028, 3041, 3567, 3671`, `src/ui/app.rs:2327, 5404, 6026, 7303, 7347, 7454, 7896, 7964, 8288, 9446, 9508, 9610, 9654`
+- **Location**: `src/ui/pages/watch.rs:3001` (ambient glow `BoxShadow` with `blur_radius: px(90.)` around the active video player), `src/player/view.rs:1234, 1548, 1786, 1818, 2152, 2974, 3007, 3033, 3046, 3572, 3676`, `src/ui/app.rs:2327, 5404, 6026, 7303, 7347, 7454, 7896, 7964, 8288, 9453, 9515, 9617, 9661`
 - **Severity**: **Low**
 - **Impact**: Multiple `shadow_xl()` / `shadow_2xl()` layers (especially inside `player/view.rs` overlays and SponsorBlock/seekbar tooltips that repaint at 60 FPS while hovering/scrubbing) add extra fragment shader overdraw on integrated GPUs. (`LruImageCache` in `src/ui/image_cache.rs` already caps decoded images at `854×480` and 48 MB total, which is well-optimized.)
 - **Minimal Fix**: Keep `shadow_lg`/`shadow_2xl` on transient modals/dialogs, and prefer lighter 1px borders (`border_1`) or `shadow_sm` on 60 FPS player overlays and per-item tooltips.

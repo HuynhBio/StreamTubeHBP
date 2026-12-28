@@ -1,21 +1,22 @@
+use gpui_kit::SharedString;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct VideoItem {
     pub id: String,
-    pub title: String,
-    pub channel_name: String,
+    pub title: SharedString,
+    pub channel_name: SharedString,
     pub channel_id: Option<String>,
     pub channel_avatar: Option<String>,
     /// Additional collaborator channel avatars (including primary) for collaborative videos (#673).
     #[serde(default)]
     pub channel_avatars: Vec<String>,
-    pub thumbnail: String,
+    pub thumbnail: SharedString,
     pub compact_thumbnail: Option<String>,
-    pub duration_text: Option<String>,
+    pub duration_text: Option<SharedString>,
     pub duration_secs: Option<u64>,
-    pub views_text: Option<String>,
-    pub published_text: Option<String>,
+    pub views_text: Option<SharedString>,
+    pub published_text: Option<SharedString>,
     /// Approximate unix timestamp derived from published_text (or exact from RSS).
     pub published_ts: Option<i64>,
     pub description_snippet: Option<String>,
@@ -40,14 +41,14 @@ pub struct VideoItem {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct ChannelItem {
     pub id: String,
-    pub name: String,
+    pub name: SharedString,
     pub avatar: Option<String>,
     /// Additional collaborator avatars on collaborative videos (#673).
     #[serde(default)]
     pub avatars: Vec<String>,
-    pub handle: Option<String>,
-    pub subscribers_text: Option<String>,
-    pub video_count_text: Option<String>,
+    pub handle: Option<SharedString>,
+    pub subscribers_text: Option<SharedString>,
+    pub video_count_text: Option<SharedString>,
     pub description: Option<String>,
 }
 
@@ -147,13 +148,13 @@ pub struct WatchPlaylist {
 #[derive(Clone, Debug, Default)]
 pub struct Comment {
     pub id: String,
-    pub author: String,
+    pub author: SharedString,
     pub author_id: Option<String>,
     pub author_avatar: Option<String>,
-    pub text: String,
-    pub published: String,
-    pub likes: String,
-    pub reply_count: String,
+    pub text: SharedString,
+    pub published: SharedString,
+    pub likes: SharedString,
+    pub reply_count: SharedString,
     pub replies_token: Option<String>,
     pub is_creator: bool,
     pub is_verified: bool,
@@ -172,8 +173,8 @@ pub(crate) struct CommentActions {
     pub unlike: Vec<String>,
     pub reply: Option<String>,
     pub liked: bool,
-    pub unliked_count: String,
-    pub liked_count: String,
+    pub unliked_count: SharedString,
+    pub liked_count: SharedString,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -374,13 +375,13 @@ pub enum ChatRole {
 #[derive(Clone, Debug, Default)]
 pub struct ChatMessage {
     pub id: String,
-    pub author: String,
+    pub author: SharedString,
     pub author_photo: Option<String>,
-    pub text: String,
+    pub text: SharedString,
     pub role: ChatRole,
     pub verified: bool,
     /// Super Chat amount ("₹100.00")
-    pub paid: Option<String>,
+    pub paid: Option<SharedString>,
 }
 
 #[derive(Clone, Debug, Default)]

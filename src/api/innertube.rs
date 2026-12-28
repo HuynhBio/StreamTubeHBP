@@ -53,10 +53,10 @@ pub(super) fn collect_items_with_video_nodes(v: &Value, mut node: impl FnMut(&Vi
     for item in &mut page.items {
         match item {
             Item::Video(v) => {
-                crate::api::json::one_line(&mut v.title);
-                crate::api::json::one_line(&mut v.channel_name);
+                crate::api::json::one_line_shared(&mut v.title);
+                crate::api::json::one_line_shared(&mut v.channel_name);
             }
-            Item::Channel(c) => crate::api::json::one_line(&mut c.name),
+            Item::Channel(c) => crate::api::json::one_line_shared(&mut c.name),
             Item::Playlist(p) => {
                 crate::api::json::one_line(&mut p.title);
                 if let Some(name) = p.channel_name.as_mut() {
@@ -412,15 +412,15 @@ pub(crate) fn parse_tile(t: &Value) -> Option<VideoItem> {
     };
     Some(VideoItem {
         id,
-        title,
-        thumbnail,
+        title: title.into(),
+        thumbnail: thumbnail.into(),
         compact_thumbnail: images.and_then(compact_thumb),
-        channel_name,
+        channel_name: channel_name.into(),
         channel_id,
-        duration_text: badge.filter(|_| duration_secs.is_some()),
+        duration_text: badge.filter(|_| duration_secs.is_some()).map(Into::into),
         duration_secs,
-        views_text: views,
-        published_text: published,
+        views_text: views.map(Into::into),
+        published_text: published.map(Into::into),
         is_live,
         is_upcoming,
         is_premiere,
@@ -516,19 +516,19 @@ fn parse_video_renderer(r: &Value) -> Option<VideoItem> {
         .pointer("/navigationEndpoint/reelWatchEndpoint")
         .is_some();
     Some(VideoItem {
-        thumbnail: r.get("thumbnail").and_then(best_thumb).unwrap_or_else(|| default_thumb(&id)),
+        thumbnail: r.get("thumbnail").and_then(best_thumb).unwrap_or_else(|| default_thumb(&id)).into(),
         compact_thumbnail: r.get("thumbnail").and_then(compact_thumb),
         published_ts: upcoming_ts.or_else(|| published_text.as_deref().and_then(parse_relative_time)),
         id,
-        title,
-        channel_name,
+        title: title.into(),
+        channel_name: channel_name.into(),
         channel_id,
         channel_avatar: avatar,
         channel_avatars,
-        duration_text: if is_live { None } else { duration_text },
+        duration_text: if is_live { None } else { duration_text.map(Into::into) },
         duration_secs,
-        views_text,
-        published_text,
+        views_text: views_text.map(Into::into),
+        published_text: published_text.map(Into::into),
         description_snippet: snippet.filter(|s| !s.is_empty()),
         is_live,
         is_short,
@@ -725,7 +725,7 @@ pub fn channel_live_now(channel_id: &str) -> Result<Option<(String, String)>> {
         _ => None,
     });
     if let Some(v) = live_item {
-        let mut title = v.title.clone();
+        let mut title = v.title.to_string();
         crate::api::json::one_line(&mut title);
         return Ok(Some((v.id.clone(), title)));
     }
@@ -735,7 +735,7 @@ pub fn channel_live_now(channel_id: &str) -> Result<Option<(String, String)>> {
             .items
             .iter()
             .find_map(|i| match i {
-                Item::Video(v) if !id.is_empty() && v.id == id => Some(v.title.clone()),
+                Item::Video(v) if !id.is_empty() && v.id == id => Some(v.title.to_string()),
                 _ => None,
             })
             .unwrap_or_default();
@@ -751,9 +751,9 @@ pub fn default_thumb(id: &str) -> String {
 fn parse_reel_item(r: &Value) -> Option<VideoItem> {
     let id = r.get("videoId")?.as_str()?.to_string();
     Some(VideoItem {
-        title: opt_text(r.get("headline")).unwrap_or_default(),
-        thumbnail: format!("https://i.ytimg.com/vi/{id}/oar2.jpg"),
-        views_text: opt_text(r.get("viewCountText")),
+        title: opt_text(r.get("headline")).unwrap_or_default().into(),
+        thumbnail: format!("https://i.ytimg.com/vi/{id}/oar2.jpg").into(),
+        views_text: opt_text(r.get("viewCountText")).map(Into::into),
         id,
         is_short: true,
         ..Default::default()
@@ -780,10 +780,10 @@ fn parse_shorts_lockup(r: &Value) -> Option<VideoItem> {
         thumbnail: r
             .pointer("/thumbnail")
             .and_then(best_thumb)
-            .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{id}/oar2.jpg")),
+            .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{id}/oar2.jpg")).into(),
         id,
-        title,
-        views_text: views,
+        title: title.into(),
+        views_text: views.map(Into::into),
         is_short: true,
         ..Default::default()
     })
@@ -959,10 +959,10 @@ fn parse_lockup(l: &Value) -> Option<Item> {
                 }
             });
             Some(Item::Video(VideoItem {
-                thumbnail: thumbnail.unwrap_or_else(|| default_thumb(&id)),
+                thumbnail: thumbnail.unwrap_or_else(|| default_thumb(&id)).into(),
                 compact_thumbnail: images.and_then(compact_thumb),
                 duration_secs,
-                duration_text,
+                duration_text: duration_text.map(Into::into),
                 published_ts: if is_upcoming {
                     find(l, "upcomingEventData")
                         .and_then(|u| u.get("startTime"))
@@ -971,13 +971,13 @@ fn parse_lockup(l: &Value) -> Option<Item> {
                     None
                 }
                 .or_else(|| published.as_deref().and_then(parse_relative_time)),
-                published_text: published,
-                views_text: views,
-                channel_name: channel_name.unwrap_or_default(),
+                published_text: published.map(Into::into),
+                views_text: views.map(Into::into),
+                channel_name: channel_name.unwrap_or_default().into(),
                 channel_id,
                 channel_avatar: avatar,
                 channel_avatars,
-                title,
+                title: title.into(),
                 id,
                 is_live,
                 is_upcoming,
@@ -994,9 +994,9 @@ fn parse_lockup(l: &Value) -> Option<Item> {
                 .map(str::to_string);
             Some(Item::Playlist(PlaylistItem {
                 id,
-                title,
-                thumbnail,
-                channel_name,
+                title: title.into(),
+                thumbnail: thumbnail.into(),
+                channel_name: channel_name.into(),
                 channel_id,
                 video_count_text: badge_texts.first().cloned(),
                 first_video_id,
@@ -1004,7 +1004,7 @@ fn parse_lockup(l: &Value) -> Option<Item> {
         }
         "LOCKUP_CONTENT_TYPE_CHANNEL" => Some(Item::Channel(ChannelItem {
             id,
-            name: title,
+            name: title.into(),
             avatar: thumbnail,
             ..Default::default()
         })),
@@ -1023,12 +1023,12 @@ fn parse_channel_renderer(r: &Value) -> Option<ChannelItem> {
     };
     Some(ChannelItem {
         id,
-        name: opt_text(r.get("title")).unwrap_or_default(),
+        name: opt_text(r.get("title")).unwrap_or_default().into(),
         avatar: r.get("thumbnail").and_then(best_thumb),
         avatars: Vec::new(),
-        handle,
-        subscribers_text: subs,
-        video_count_text: if a.as_deref().map(|x| x.starts_with('@')).unwrap_or(false) { None } else { b },
+        handle: handle.map(Into::into),
+        subscribers_text: subs.map(Into::into),
+        video_count_text: if a.as_deref().map(|x| x.starts_with('@')).unwrap_or(false) { None } else { b.map(Into::into) },
         description: opt_text(r.get("descriptionSnippet")),
     })
 }
@@ -1050,7 +1050,7 @@ fn parse_playlist_renderer(r: &Value) -> Option<PlaylistItem> {
     Some(PlaylistItem {
         id,
         title: opt_text(r.get("title")).unwrap_or_default(),
-        thumbnail,
+        thumbnail: thumbnail.into(),
         channel_name: owner.map(text),
         channel_id: owner
             .and_then(|o| o.pointer("/runs/0/navigationEndpoint/browseEndpoint/browseId"))
@@ -1187,7 +1187,7 @@ pub fn shorts_feed(token: Option<&str>, seed: Option<&str>) -> Result<(Vec<Video
             let token = r.get("sequenceContinuation").and_then(Value::as_str).ok_or_else(|| anyhow!("no shorts sequence"))?.to_owned();
             if let Some(id) = r.pointer("/replacementEndpoint/reelWatchEndpoint/videoId").and_then(Value::as_str).filter(|id| !id.is_empty()) {
                 // The seed is already playable. The page can request the sequence after showing it.
-                let first = VideoItem { id: id.to_owned(), thumbnail: default_thumb(id), is_short: true, ..Default::default() };
+                let first = VideoItem { id: id.to_owned(), thumbnail: default_thumb(id).into(), is_short: true, ..Default::default() };
                 return Ok((vec![first], Some(token)));
             }
             token
@@ -1203,7 +1203,7 @@ pub fn shorts_feed(token: Option<&str>, seed: Option<&str>) -> Result<(Vec<Video
     let cont = s.pointer("/continuationEndpoint/continuationCommand/token").and_then(Value::as_str).map(str::to_string);
     let items = ids
         .into_iter()
-        .map(|id| VideoItem { thumbnail: default_thumb(&id), id, is_short: true, ..Default::default() })
+        .map(|id| VideoItem { thumbnail: default_thumb(&id).into(), id, is_short: true, ..Default::default() })
         .collect();
     Ok((items, cont))
 }
@@ -1351,19 +1351,19 @@ pub fn channel(channel_id: &str, tab_params: Option<&str>) -> Result<ChannelPage
     let r = browse(channel_id, tab_params)?;
     let mut info = ChannelItem { id: channel_id.to_string(), ..Default::default() };
     if let Some(md) = r.pointer("/metadata/channelMetadataRenderer") {
-        info.name = s(md, "/title").unwrap_or_default();
-        crate::api::json::one_line(&mut info.name);
+        info.name = s(md, "/title").unwrap_or_default().into();
+        crate::api::json::one_line_shared(&mut info.name);
         info.description = s(md, "/description");
         info.avatar = md.get("avatar").and_then(best_thumb);
         if let Some(ext) = s(md, "/externalId") {
             info.id = ext;
         }
-        info.handle = s(md, "/vanityChannelUrl").and_then(|u| u.rsplit('/').next().map(str::to_string));
+        info.handle = s(md, "/vanityChannelUrl").and_then(|u| u.rsplit('/').next().map(|h| h.to_string().into()));
     }
     let mut banner = None;
     if let Some(ph) = r.pointer("/header/pageHeaderRenderer/content/pageHeaderViewModel") {
         if info.name.is_empty() {
-            info.name = s(ph, "/title/dynamicTextViewModel/text/content").unwrap_or_default();
+            info.name = s(ph, "/title/dynamicTextViewModel/text/content").unwrap_or_default().into();
         }
         if info.avatar.is_none() {
             info.avatar = ph
@@ -1372,18 +1372,18 @@ pub fn channel(channel_id: &str, tab_params: Option<&str>) -> Result<ChannelPage
         }
         banner = ph.pointer("/banner/imageBannerViewModel/image").and_then(best_thumb);
         if let Some(rows) = ph.pointer("/metadata/contentMetadataViewModel/metadataRows").and_then(Value::as_array) {
-            let mut numeric_parts: Vec<String> = Vec::new();
+            let mut numeric_parts: Vec<gpui_kit::SharedString> = Vec::new();
             for row in rows {
                 for part in row.get("metadataParts").and_then(Value::as_array).into_iter().flatten() {
                     if let Some(t) = part.pointer("/text/content").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
                         if t.starts_with('@') {
-                            info.handle = Some(t.to_string());
+                            info.handle = Some(t.to_string().into());
                         } else if is_subscribers_label(t) {
-                            info.subscribers_text = Some(t.to_string());
+                            info.subscribers_text = Some(t.to_string().into());
                         } else if is_video_count_label(t) {
-                            info.video_count_text = Some(t.to_string());
+                            info.video_count_text = Some(t.to_string().into());
                         } else if t.chars().any(|c| c.is_numeric()) {
-                            numeric_parts.push(t.to_string());
+                            numeric_parts.push(t.to_string().into());
                         }
                     }
                 }
@@ -1399,7 +1399,7 @@ pub fn channel(channel_id: &str, tab_params: Option<&str>) -> Result<ChannelPage
         }
     } else if let Some(c4) = r.pointer("/header/c4TabbedHeaderRenderer") {
         banner = c4.get("banner").and_then(best_thumb);
-        info.subscribers_text = opt_text(c4.get("subscriberCountText"));
+        info.subscribers_text = opt_text(c4.get("subscriberCountText")).map(Into::into);
     }
     let mut tabs = Vec::new();
     let mut page = Page::default();
@@ -1546,7 +1546,7 @@ pub fn channel_live_and_upcoming(channel_id: &str) -> Result<(Vec<VideoItem>, Ve
                 }
                 if v.is_live && !v.is_upcoming {
                     if seen_live.insert(v.id.clone()) {
-                        crate::api::json::one_line(&mut v.title);
+                        crate::api::json::one_line_shared(&mut v.title);
                         live.push(v);
                     }
                 } else if v.is_upcoming && seen_upcoming.insert(v.id.clone()) {
@@ -1572,7 +1572,7 @@ pub fn channel_live_and_upcoming(channel_id: &str) -> Result<(Vec<VideoItem>, Ve
                 }
                 if v.is_live && !v.is_upcoming {
                     if seen_live.insert(v.id.clone()) {
-                        crate::api::json::one_line(&mut v.title);
+                        crate::api::json::one_line_shared(&mut v.title);
                         v.is_premiere = true;
                         live.push(v);
                     }
@@ -1721,7 +1721,7 @@ pub fn playlist(playlist_id: &str) -> Result<PlaylistPage> {
         Item::Video(v) => Some(v),
         _ => None,
     }).collect();
-    info.thumbnail = videos.first().map(|v| v.thumbnail.clone());
+    info.thumbnail = videos.first().map(|v| v.thumbnail.to_string());
     info.first_video_id = videos.first().map(|v| v.id.clone());
     Ok(PlaylistPage { info, description, videos, continuation: page.continuation })
 }
@@ -1957,7 +1957,7 @@ pub fn watch_next(video_id: &str, playlist_id: Option<&str>) -> Result<WatchInfo
     }
     if let Some(sec) = find(&results, "videoSecondaryInfoRenderer") {
         if let Some(o) = sec.pointer("/owner/videoOwnerRenderer") {
-            w.channel.name = opt_text(o.get("title")).unwrap_or_default();
+            w.channel.name = opt_text(o.get("title")).unwrap_or_default().into();
             w.channel.id = o
                 .pointer("/navigationEndpoint/browseEndpoint/browseId")
                 .or_else(|| o.pointer("/title/runs/0/navigationEndpoint/browseEndpoint/browseId"))
@@ -1965,11 +1965,11 @@ pub fn watch_next(video_id: &str, playlist_id: Option<&str>) -> Result<WatchInfo
                 .unwrap_or_default()
                 .to_string();
             w.channel.avatar = o.get("thumbnail").and_then(best_thumb);
-            w.channel.subscribers_text = opt_text(o.get("subscriberCountText"));
+            w.channel.subscribers_text = opt_text(o.get("subscriberCountText")).map(Into::into);
             // collaborations: "A and B", with the channels listed in a dialog
             if w.channel.name.is_empty()
                 && let Some(t) = o.pointer("/attributedTitle/content").and_then(Value::as_str) {
-                    w.channel.name = t.to_string();
+                    w.channel.name = t.to_string().into();
                 }
             if w.channel.id.is_empty() || w.channel.avatar.is_none() {
                 let mut list = Vec::new();
@@ -1988,7 +1988,7 @@ pub fn watch_next(video_id: &str, playlist_id: Option<&str>) -> Result<WatchInfo
                             .and_then(Value::as_str)
                             .and_then(|s| s.split('\u{2022}').nth(1))
                             .map(|s| s.chars().filter(|c| !('\u{2066}'..='\u{2069}').contains(c) && *c != '\u{200e}').collect::<String>().trim().to_string())
-                            .filter(|s| !s.is_empty());
+                            .filter(|s| !s.is_empty()).map(Into::into);
                     }
                 }
                 w.channel.avatars = extract_avatar_stack(o);
@@ -2114,7 +2114,7 @@ pub fn watch_next(video_id: &str, playlist_id: Option<&str>) -> Result<WatchInfo
             w.title = title;
         }
     crate::api::json::one_line(&mut w.title);
-    crate::api::json::one_line(&mut w.channel.name);
+    crate::api::json::one_line_shared(&mut w.channel.name);
     crate::ai_detect::record_from_watch(&w, r.get("engagementPanels").unwrap_or(&Value::Null));
     Ok(w)
 }
@@ -2203,7 +2203,7 @@ fn extract_music_tracks(r: &Value) -> Vec<MusicTrack> {
         let key = (title.to_ascii_lowercase(), artist.to_ascii_lowercase());
         if seen.insert(key) {
             out.push(MusicTrack {
-                title,
+                title: title.into(),
                 artist,
                 album: track.album.map(|a| a.trim().to_string()).filter(|a| !a.is_empty()),
                 thumbnail: track.thumbnail.filter(|u| !u.is_empty()),
@@ -2247,7 +2247,7 @@ fn extract_music_tracks(r: &Value) -> Vec<MusicTrack> {
             title: title.to_string(),
             artist: artist.to_string(),
             album,
-            thumbnail,
+            thumbnail: thumbnail.into(),
             video_id,
         });
     }
@@ -2526,8 +2526,8 @@ fn parse_comments(r: &Value) -> CommentPage {
                     unlike: reaction_actions(surface.and_then(|s| s.get("unlikeCommand"))),
                     reply: surface.and_then(|s| s.get("replyCommand")).and_then(reply_params),
                     liked,
-                    unliked_count: s(&toolbar, "/likeCountNotliked").unwrap_or_default().trim().to_string(),
-                    liked_count: s(&toolbar, "/likeCountLiked").unwrap_or_default().trim().to_string(),
+                    unliked_count: s(&toolbar, "/likeCountNotliked").unwrap_or_default().trim().to_string().into(),
+                    liked_count: s(&toolbar, "/likeCountLiked").unwrap_or_default().trim().to_string().into(),
                 };
                 let replies_token = thread
                     .and_then(|t| t.pointer("/replies/commentRepliesRenderer/contents"))
@@ -2536,13 +2536,13 @@ fn parse_comments(r: &Value) -> CommentPage {
                     .and_then(continuation_token);
                 page.comments.push(Comment {
                     id: s(&props, "/commentId").unwrap_or_default(),
-                    author: s(&author, "/displayName").unwrap_or_default(),
+                    author: s(&author, "/displayName").unwrap_or_default().into(),
                     author_id: s(&author, "/channelId"),
                     author_avatar: s(&author, "/avatarThumbnailUrl"),
-                    text: s(&props, "/content/content").unwrap_or_default(),
-                    published: s(&props, "/publishedTime").unwrap_or_default(),
+                    text: s(&props, "/content/content").unwrap_or_default().into(),
+                    published: s(&props, "/publishedTime").unwrap_or_default().into(),
                     likes: if liked { actions.liked_count.clone() } else { actions.unliked_count.clone() },
-                    reply_count: s(&toolbar, "/replyCount").unwrap_or_default(),
+                    reply_count: s(&toolbar, "/replyCount").unwrap_or_default().into(),
                     replies_token,
                     is_creator: author.get("isCreator").and_then(Value::as_bool).unwrap_or(false),
                     is_verified: author.get("isVerified").and_then(Value::as_bool).unwrap_or(false),
@@ -2908,12 +2908,12 @@ fn chat_message(item: &Value) -> Option<ChatMessage> {
     }
     Some(ChatMessage {
         id: r.get("id").and_then(Value::as_str).unwrap_or_default().to_string(),
-        author: opt_text(r.get("authorName")).unwrap_or_default(),
+        author: opt_text(r.get("authorName")).unwrap_or_default().into(),
         author_photo: r.get("authorPhoto").and_then(best_thumb),
-        text: chat_text(r.get("message")),
+        text: chat_text(r.get("message")).into(),
         role,
         verified,
-        paid,
+        paid: paid.map(Into::into),
     })
 }
 

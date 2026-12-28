@@ -70,6 +70,9 @@ pub struct SettingsPage {
     /// SponsorBlock contribution stats for the private ID (None while loading)
     sb_stats: Option<Result<crate::api::services::SbUserInfo, String>>,
     sb_serial: u64,
+    data_counts: (usize, usize, usize),
+    counts_gen: Option<u64>,
+    counts_requested: Option<u64>,
     _subs: Vec<Subscription>,
 }
 
@@ -204,12 +207,38 @@ impl SettingsPage {
             search,
             sb_stats: None,
             sb_serial: 0,
+            data_counts: (0, 0, 0),
+            counts_gen: None,
+            counts_requested: None,
             _subs: subs,
         };
         page.load_sb_stats(cx);
         page.check_tools(cx);
+        page.ensure_data_counts(cx);
         page.section = Section::General;
         page
+    }
+
+    fn ensure_data_counts(&mut self, cx: &mut Context<Self>) {
+        let generation = store::generation();
+        if self.counts_gen == Some(generation) || self.counts_requested == Some(generation) {
+            return;
+        }
+        self.counts_requested = Some(generation);
+        cx.spawn(async move |this, cx| {
+            let counts = cx.background_executor().spawn(async move { store::data_counts() }).await;
+            let _ = this.update(cx, |t, cx| {
+                if t.counts_requested == Some(generation) {
+                    t.counts_requested = None;
+                }
+                if t.counts_gen.is_none_or(|g| g <= generation) {
+                    t.data_counts = counts;
+                    t.counts_gen = Some(generation);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Looks for yt-dlp and FFmpeg (again after either was downloaded).
@@ -2117,7 +2146,7 @@ impl SettingsPage {
                 .gap_2()
                 .px_3()
                 .h_9()
-                .rounded_lg()
+                .rounded(p.metrics.radius_control)
                 .border_1()
                 .border_color(if open { p.accent } else { p.border })
                 .bg(p.bg)
@@ -2159,7 +2188,9 @@ impl SettingsPage {
                         .items_center()
                         .gap_3()
                         .h_8()
-                        .px_3()
+                        .mx_1()
+                        .px_2p5()
+                        .rounded(p.metrics.radius_control)
                         .cursor_pointer()
                         .text_sm()
                         .text_color(p.text)
@@ -2213,7 +2244,7 @@ impl SettingsPage {
                 .gap_2()
                 .px_3()
                 .h_9()
-                .rounded_lg()
+                .rounded(p.metrics.radius_control)
                 .border_1()
                 .border_color(if open { p.accent } else { p.border })
                 .bg(p.bg)
@@ -2254,7 +2285,9 @@ impl SettingsPage {
                         .items_center()
                         .gap_3()
                         .h_8()
-                        .px_3()
+                        .mx_1()
+                        .px_2p5()
+                        .rounded(p.metrics.radius_control)
                         .cursor_pointer()
                         .text_sm()
                         .text_color(p.text)
@@ -3854,9 +3887,7 @@ impl SettingsPage {
         let p = pal(cx);
         let s = store::settings_snapshot();
         let searching = QUERY.with(|q| !q.borrow().is_empty());
-        let n_subs = store::subscriptions().len();
-        let n_hist = store::progress_map().len();
-        let n_pl = store::playlists().len();
+        let (n_subs, n_hist, n_pl) = self.data_counts;
         let mpv = crate::player::mpv::available();
 
         let privacy_group = group(
@@ -4152,6 +4183,9 @@ impl Render for SettingsPage {
                         cx.notify();
                     })),
             );
+        }
+        if self.section == Section::PrivacyNetwork || !query.is_empty() {
+            self.ensure_data_counts(cx);
         }
         let render_section = |this: &Self, sec: Section, cx: &mut Context<Self>| match sec {
             Section::General => this.general(cx),

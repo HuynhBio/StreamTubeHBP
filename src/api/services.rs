@@ -265,12 +265,12 @@ pub fn channel_rss(channel_id: &str) -> Result<(String, Vec<VideoItem>)> {
         let views = attr(entry, "media:statistics", "views").and_then(|v| v.parse::<u64>().ok());
         let link = attr(entry, "link", "href").unwrap_or_default();
         out.push(VideoItem {
-            title: tag(entry, "title").unwrap_or_default(),
-            channel_name: channel_name.clone(),
+            title: tag(entry, "title").unwrap_or_default().into(),
+            channel_name: channel_name.clone().into(),
             channel_id: Some(channel_id.to_string()),
-            thumbnail: format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"),
-            views_text: views.map(|v| format!("{} views", compact_number(v))),
-            published_text: published.map(relative_from_ts),
+            thumbnail: format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg").into(),
+            views_text: views.map(|v| format!("{} views", compact_number(v)).into()),
+            published_text: published.map(|ts| relative_from_ts(ts).into()),
             published_ts: published,
             is_short: link.contains("/shorts/"),
             id,
