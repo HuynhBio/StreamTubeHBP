@@ -32,6 +32,7 @@ mod theme;
 #[cfg(windows)]
 mod tray;
 mod ui;
+mod voice_search;
 
 pub const APP_VERSION: &str = "HuynhBioPatch-0.0.2";
 

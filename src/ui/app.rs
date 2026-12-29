@@ -2533,6 +2533,10 @@ pub struct AppView {
     pub history: Vec<(Route, AnyView)>,
     forward: Vec<(Route, AnyView)>,
     search: Entity<InputState>,
+    voice_search: Entity<crate::voice_search::VoiceSearchState>,
+    voice_mic_btn: Entity<VoiceMicButton>,
+    voice_overlay: Entity<VoiceOverlay>,
+    voice_prev_query: Option<String>,
     suggestions: Vec<String>,
     history_suggestions: Vec<String>,
     show_suggestions: bool,
@@ -2959,8 +2963,19 @@ impl AppView {
             cx.set_global(crate::ui::cards::Watched(std::collections::HashMap::new()));
         }
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search or paste a YouTube link")));
+        let voice_search = cx.new(|_| crate::voice_search::VoiceSearchState::new());
+        let app_weak_for_mic = cx.entity().downgrade();
+        let voice_mic_btn = cx.new(|cx| VoiceMicButton::new(voice_search.clone(), app_weak_for_mic.clone(), cx));
+        let voice_overlay = cx.new(|cx| VoiceOverlay::new(voice_search.clone(), app_weak_for_mic, cx));
         let dialog_input = cx.new(|cx| InputState::new(window, cx));
         let mut subs = Vec::new();
+        subs.push(cx.subscribe_in(
+            &voice_search,
+            window,
+            |this: &mut Self, _, outcome: &crate::voice_search::VoiceOutcome, window, cx| {
+                this.handle_voice_outcome(outcome, window, cx);
+            },
+        ));
         subs.push(cx.subscribe_in(&search, window, |this: &mut Self, state, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => {
                 let q = if let Some(i) = this.sel_suggestion {
@@ -3239,6 +3254,10 @@ impl AppView {
             history: initial.history,
             forward: initial.forward,
             search,
+            voice_search,
+            voice_mic_btn,
+            voice_overlay,
+            voice_prev_query: None,
             suggestions: Vec::new(),
             history_suggestions: Vec::new(),
             show_suggestions: false,
@@ -5157,7 +5176,105 @@ impl AppView {
         cx.notify();
     }
 
+    fn set_voice_mute_all_players(&self, on: bool, cx: &mut App) {
+        let mut players = self.owned_players();
+        for p in crate::player::controller::tab_players(cx) {
+            if !players.contains(&p) {
+                players.push(p);
+            }
+        }
+        for p in players {
+            p.update(cx, |pl, _| pl.set_muted_by_voice(on));
+        }
+    }
+
+    fn cancel_voice_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.voice_search.read(cx).is_active() {
+            self.voice_search.update(cx, |v, cx| v.cancel(cx));
+        }
+        self.set_voice_mute_all_players(false, cx);
+        if let Some(prev) = self.voice_prev_query.take() {
+            self.ignore_search_change = true;
+            self.search.update(cx, |s, cx| s.set_value(prev, window, cx));
+        }
+    }
+
+    fn handle_voice_outcome(
+        &mut self,
+        outcome: &crate::voice_search::VoiceOutcome,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match outcome {
+            crate::voice_search::VoiceOutcome::MicStarted => {
+                if store::settings_snapshot().voice_search_mute_player {
+                    self.set_voice_mute_all_players(true, cx);
+                }
+                // Clear stale search text immediately (backed up in `voice_prev_query` for Esc/Cancel)
+                // and hide suggestions so live speech streams smoothly without HTTP/dropdown flicker.
+                self.show_suggestions = false;
+                self.ignore_search_change = true;
+                self.search.update(cx, |inp, cx| inp.set_value("", window, cx));
+                let fh = self.search.read(cx).focus_handle(cx);
+                window.focus(&fh, cx);
+                cx.notify();
+            }
+            crate::voice_search::VoiceOutcome::Partial(text) => {
+                // Only update the InputState entity during live dictation; avoid calling
+                // `update_suggestions` (network HTTP + AppView::notify) on every partial frame.
+                self.ignore_search_change = true;
+                self.search.update(cx, |inp, cx| inp.set_value(text.clone(), window, cx));
+            }
+            crate::voice_search::VoiceOutcome::Submit(query) => {
+                self.set_voice_mute_all_players(false, cx);
+                self.voice_prev_query = None;
+                self.submit_search(query.clone(), window, cx);
+            }
+            crate::voice_search::VoiceOutcome::Cancelled => {
+                self.set_voice_mute_all_players(false, cx);
+                if let Some(prev) = self.voice_prev_query.take() {
+                    self.ignore_search_change = true;
+                    self.search.update(cx, |inp, cx| inp.set_value(prev, window, cx));
+                }
+                cx.notify();
+            }
+            crate::voice_search::VoiceOutcome::Error(err) => {
+                self.set_voice_mute_all_players(false, cx);
+                if let Some(prev) = self.voice_prev_query.take() {
+                    self.ignore_search_change = true;
+                    self.search.update(cx, |inp, cx| inp.set_value(prev, window, cx));
+                }
+                toast(cx, err.clone());
+                cx.notify();
+            }
+        }
+    }
+
+    fn toggle_voice_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::voice_search::is_supported() {
+            return;
+        }
+        let s = store::settings_snapshot();
+        if !s.voice_search_enabled {
+            return;
+        }
+        let starting = !self.voice_search.read(cx).is_active();
+        if starting {
+            self.voice_prev_query = Some(self.search.read(cx).value().to_string());
+            if window.viewport_size().width < window.rem_size() * 56. {
+                self.search_overlay_open = true;
+            }
+            cx.notify();
+        }
+        self.voice_search.update(cx, |state, cx| state.toggle(window, cx));
+    }
+
     fn submit_search(&mut self, q: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.voice_search.read(cx).is_active() {
+            self.voice_search.update(cx, |v, cx| v.cancel(cx));
+        }
+        self.set_voice_mute_all_players(false, cx);
+        self.voice_prev_query = None;
         let q = q.trim().to_string();
         if q.is_empty() {
             return;
@@ -5696,6 +5813,11 @@ impl AppView {
                 self.set_drawer_open(false, cx);
                 return;
             }
+            if self.voice_search.read(cx).is_active() {
+                self.cancel_voice_search(window, cx);
+                cx.notify();
+                return;
+            }
             if search_focused || self.search_overlay_open {
                 self.show_suggestions = false;
                 self.search_overlay_open = false;
@@ -5710,6 +5832,10 @@ impl AppView {
             }
         }
         if search_focused || dialog_focused {
+            if search_focused && has_mod && shortcuts::matches_event(sc, Action::VoiceSearch, ev) {
+                self.toggle_voice_search(window, cx);
+                return;
+            }
             if search_focused && (k == "down" || k == "up") {
                 let suggestions = self.all_suggestions();
                 let n = suggestions.len();
@@ -5749,6 +5875,10 @@ impl AppView {
                 }
                 let fh = self.search.read(cx).focus_handle(cx);
                 window.focus(&fh, cx);
+                return;
+            }
+            if shortcuts::matches_event(sc, Action::VoiceSearch, ev) {
+                self.toggle_voice_search(window, cx);
                 return;
             }
         }
@@ -5991,11 +6121,18 @@ impl AppView {
     // ───── chrome ─────
 
     fn render_topbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        localize_placeholder(&self.search, "Search or paste a YouTube link", window, cx);
+        let voice_active = self.voice_search.read(cx).is_active();
+        let voice_listening = self.voice_search.read(cx).is_listening();
+        localize_placeholder(
+            &self.search,
+            if voice_listening { "Listening… Speak now" } else { "Search or paste a YouTube link" },
+            window,
+            cx,
+        );
         let p = pal(cx);
         let can_back = !self.history.is_empty();
         let can_forward = !self.forward.is_empty();
-        let suggestions = if self.show_suggestions { self.all_suggestions() } else { Vec::new() };
+        let suggestions = if self.show_suggestions && !voice_active { self.all_suggestions() } else { Vec::new() };
         let hist: std::collections::HashSet<String> = self.history_suggestions.iter().cloned().collect();
         let sel = self.sel_suggestion;
         let maximized = window.is_maximized();
@@ -6074,6 +6211,10 @@ impl AppView {
                             .overflow_hidden()
                             .child(Input::new(&self.search).appearance(false).cleanable(true)),
                     )
+                    .when(
+                        crate::voice_search::is_supported() && store::settings_snapshot().voice_search_enabled,
+                        |d| d.child(self.voice_mic_btn.clone()),
+                    )
                     .when(!search_focused && search_empty, |d| {
                         d.child(
                             div()
@@ -6091,6 +6232,19 @@ impl AppView {
                         )
                     }),
             )
+            .when(crate::voice_search::is_supported() && store::settings_snapshot().voice_search_enabled, |d| {
+                d.child(
+                    deferred(
+                        div()
+                            .absolute()
+                            .top(rems(2.375))
+                            .left_0()
+                            .right_0()
+                            .child(self.voice_overlay.clone()),
+                    )
+                    .with_priority(4),
+                )
+            })
             .when(!suggestions.is_empty(), |d| {
                 d.child(
                     deferred(
@@ -6230,6 +6384,7 @@ impl AppView {
                     icon_button("search-close", "arrow-left", cx)
                         .tooltip(|window, cx| Tooltip::new(t("Back")).build(window, cx))
                         .on_click(cx.listener(|this, _, window, cx| {
+                            this.cancel_voice_search(window, cx);
                             this.search_overlay_open = false;
                             this.show_suggestions = false;
                             window.focus(&this.focus, cx);
@@ -8778,6 +8933,317 @@ pub fn restore_window(window: &mut Window) {
                 // queueing a second SW_RESTORE that would un-maximize the window.
                 unsafe { ShowWindow(w.hwnd.get(), SW_RESTORE) };
             }
+    }
+}
+
+/// Thin scoped view for the search bar's microphone button so 20 Hz audio level updates
+/// and model download percentages never trigger a full `AppView` shell re-render.
+struct VoiceMicButton {
+    voice: Entity<crate::voice_search::VoiceSearchState>,
+    app: WeakEntity<AppView>,
+    _sub: Subscription,
+}
+
+impl VoiceMicButton {
+    fn new(
+        voice: Entity<crate::voice_search::VoiceSearchState>,
+        app: WeakEntity<AppView>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let sub = cx.observe(&voice, |_, _, cx| cx.notify());
+        Self { voice, app, _sub: sub }
+    }
+}
+
+impl Render for VoiceMicButton {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::voice_search::VoiceUiStatus;
+        let p = pal(cx);
+        let status = self.voice.read(cx).status();
+        let app = self.app.clone();
+        let (icon_el, bg, border_col, tip_text): (AnyElement, Hsla, Option<Hsla>, String) = match status {
+            VoiceUiStatus::Idle => {
+                let s = store::settings_snapshot();
+                let key = crate::shortcuts::display_for(&s.shortcuts, crate::shortcuts::Action::VoiceSearch);
+                let tip = if key.is_empty() {
+                    t("Search with your voice").to_string()
+                } else {
+                    format!("{} ({key})", t("Search with your voice"))
+                };
+                (
+                    icon("mic").size_4().text_color(p.text_muted).into_any_element(),
+                    gpui_kit::transparent_black(),
+                    None,
+                    tip,
+                )
+            }
+            VoiceUiStatus::Downloading { progress, .. } => {
+                let pct = (progress.clamp(0.0, 1.0) * 100.0).round() as u32;
+                let spin = icon("loader-circle")
+                    .size_4()
+                    .text_color(p.accent)
+                    .with_animation(
+                        "voice-dl-spin",
+                        Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                        |svg, d| svg.with_transformation(Transformation::rotate(percentage(d))),
+                    )
+                    .into_any_element();
+                (
+                    spin,
+                    p.accent.opacity(0.12),
+                    Some(p.accent.opacity(0.35)),
+                    tf!("Downloading voice model ({0}%)", pct),
+                )
+            }
+            VoiceUiStatus::Loading | VoiceUiStatus::Processing => {
+                let spin = icon("loader-circle")
+                    .size_4()
+                    .text_color(p.accent)
+                    .with_animation(
+                        "voice-proc-spin",
+                        Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                        |svg, d| svg.with_transformation(Transformation::rotate(percentage(d))),
+                    )
+                    .into_any_element();
+                let tip = if matches!(status, VoiceUiStatus::Loading) {
+                    t("Preparing voice search…").to_string()
+                } else {
+                    t("Processing speech…").to_string()
+                };
+                (spin, p.accent.opacity(0.14), Some(p.accent.opacity(0.4)), tip)
+            }
+            VoiceUiStatus::Listening { level } => {
+                let energy = level.clamp(0.0, 1.0);
+                (
+                    icon("mic").size_4().text_color(p.accent).into_any_element(),
+                    p.accent.opacity(0.14 + 0.28 * energy),
+                    Some(p.accent.opacity(0.45 + 0.45 * energy)),
+                    t("Listening… Click to search or press Esc to cancel").to_string(),
+                )
+            }
+        };
+
+        div()
+            .id("search-voice-btn")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(rems(1.5))
+            .rounded(p.metrics.radius_control)
+            .bg(bg)
+            .when_some(border_col, |d, c| d.border_1().border_color(c))
+            .cursor_pointer()
+            .hover(move |s| s.bg(if status.is_active() { p.accent.opacity(0.28) } else { p.surface_3 }))
+            .tooltip(move |window, cx| Tooltip::new(tip_text.clone()).build(window, cx))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                let _ = app.update(cx, |this, cx| this.toggle_voice_search(window, cx));
+            })
+            .child(icon_el)
+    }
+}
+
+/// Scoped floating status card below the search bar showing smooth EMA audio waves,
+/// two-tone live transcript (`confirmed` vs streaming `tentative` tail), and quick
+/// Search/Cancel controls without invalidating `AppView`.
+struct VoiceOverlay {
+    voice: Entity<crate::voice_search::VoiceSearchState>,
+    app: WeakEntity<AppView>,
+    _sub: Subscription,
+}
+
+impl VoiceOverlay {
+    fn new(
+        voice: Entity<crate::voice_search::VoiceSearchState>,
+        app: WeakEntity<AppView>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let sub = cx.observe(&voice, |_, _, cx| cx.notify());
+        Self { voice, app, _sub: sub }
+    }
+}
+
+impl Render for VoiceOverlay {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::voice_search::VoiceUiStatus;
+        let state = self.voice.read(cx);
+        let status = state.status();
+        if !status.is_active() {
+            return div().into_any_element();
+        }
+        let p = pal(cx);
+        let lang_label = state.lang_label();
+        let draft = state.draft().clone();
+        let has_text = !draft.full.is_empty();
+        let voice_for_search = self.voice.clone();
+        let app_for_cancel = self.app.clone();
+
+        let (meter_el, status_text): (AnyElement, String) = match status {
+            VoiceUiStatus::Listening { level } => {
+                let e = level.clamp(0.0, 1.0);
+                // 5-bar harmonic equalizer responding smoothly to the EMA audio level
+                const WEIGHTS: [f32; 5] = [0.45, 0.85, 1.0, 0.78, 0.52];
+                let bars = div().flex().items_center().gap(px(2.5)).h(px(18.)).children(
+                    WEIGHTS.iter().map(|&w| {
+                        let h = 4.0 + (14.0 * (e * w).clamp(0.0, 1.0));
+                        div().w(px(3.)).h(px(h)).rounded_full().bg(p.accent)
+                    }),
+                );
+                let label = if lang_label.is_empty() {
+                    t("Listening").to_string()
+                } else {
+                    format!("{} · {lang_label}", t("Listening"))
+                };
+                (bars.into_any_element(), label)
+            }
+            VoiceUiStatus::Downloading { progress, .. } => {
+                let pct = (progress.clamp(0.0, 1.0) * 100.0).round() as u32;
+                let spin = icon("loader-circle")
+                    .size_4()
+                    .text_color(p.accent)
+                    .with_animation(
+                        "voice-ov-dl-spin",
+                        Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                        |svg, d| svg.with_transformation(Transformation::rotate(percentage(d))),
+                    )
+                    .into_any_element();
+                (spin, tf!("Downloading voice model ({0}%)", pct))
+            }
+            VoiceUiStatus::Loading => {
+                let spin = icon("loader-circle")
+                    .size_4()
+                    .text_color(p.accent)
+                    .with_animation(
+                        "voice-ov-load-spin",
+                        Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                        |svg, d| svg.with_transformation(Transformation::rotate(percentage(d))),
+                    )
+                    .into_any_element();
+                (spin, t("Preparing voice search…").to_string())
+            }
+            VoiceUiStatus::Processing => {
+                let spin = icon("loader-circle")
+                    .size_4()
+                    .text_color(p.accent)
+                    .with_animation(
+                        "voice-ov-proc-spin",
+                        Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                        |svg, d| svg.with_transformation(Transformation::rotate(percentage(d))),
+                    )
+                    .into_any_element();
+                (spin, t("Processing speech…").to_string())
+            }
+            VoiceUiStatus::Idle => return div().into_any_element(),
+        };
+
+        let transcript_el: AnyElement = if has_text {
+            let mut row = div().flex().flex_wrap().items_baseline().gap_1().text_sm();
+            if !draft.confirmed.is_empty() {
+                row = row.child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text_primary)
+                        .child(draft.confirmed),
+                );
+            }
+            if !draft.tentative.is_empty() {
+                row = row.child(div().text_color(p.text_muted).child(draft.tentative));
+            }
+            row.into_any_element()
+        } else {
+            div()
+                .text_sm()
+                .text_color(p.text_muted)
+                .child(t("Speak your search query…").to_string())
+                .into_any_element()
+        };
+
+        div()
+            .id("voice-search-overlay")
+            .when(cfg!(target_os = "linux"), |d| d.occlude())
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .px_4()
+            .py_3()
+            .rounded(p.metrics.radius_card)
+            .bg(p.surface_overlay)
+            .border_1()
+            .border_color(p.border_strong)
+            .shadow_lg()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2p5()
+                            .min_w_0()
+                            .child(meter_el)
+                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(p.text_secondary).truncate().child(status_text)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap_1p5()
+                            .when(matches!(status, VoiceUiStatus::Listening { .. }) && has_text, |d| {
+                                d.child(
+                                    div()
+                                        .id("voice-ov-search")
+                                        .px_2p5()
+                                        .py_1()
+                                        .rounded(p.metrics.radius_control)
+                                        .bg(p.accent)
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(white())
+                                        .cursor_pointer()
+                                        .hover(|s| s.opacity(0.9))
+                                        .child(t("Search now").to_string())
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            voice_for_search.update(cx, |v, cx| v.finish_now(cx));
+                                        }),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id("voice-ov-cancel")
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded(p.metrics.radius_control)
+                                    .bg(p.surface_3)
+                                    .border_1()
+                                    .border_color(p.border_subtle)
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text_secondary)
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(p.hover).text_color(p.text_primary))
+                                    .child(t("Cancel").to_string())
+                                    .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        let _ = app_for_cancel.update(cx, |this, cx| {
+                                            this.cancel_voice_search(window, cx);
+                                            cx.notify();
+                                        });
+                                    }),
+                            ),
+                    ),
+            )
+            .when(matches!(status, VoiceUiStatus::Listening { .. } | VoiceUiStatus::Processing), |d| {
+                d.child(transcript_el)
+            })
+            .into_any_element()
     }
 }
 

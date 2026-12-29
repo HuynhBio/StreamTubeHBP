@@ -63,6 +63,7 @@ pub enum Action {
     // Navigation & app
     ToggleSidebar,
     FocusSearch,
+    VoiceSearch,
     Refresh,
     NavBack,
     NavForward,
@@ -117,6 +118,7 @@ pub const ALL: &[Action] = &[
     Action::Stats,
     Action::ToggleSidebar,
     Action::FocusSearch,
+    Action::VoiceSearch,
     Action::Refresh,
     Action::NavBack,
     Action::NavForward,
@@ -173,6 +175,7 @@ impl Action {
             Self::Stats => "stats",
             Self::ToggleSidebar => "toggle_sidebar",
             Self::FocusSearch => "focus_search",
+            Self::VoiceSearch => "voice_search",
             Self::Refresh => "refresh",
             Self::NavBack => "nav_back",
             Self::NavForward => "nav_forward",
@@ -229,6 +232,7 @@ impl Action {
             Self::Stats => "Stats for nerds",
             Self::ToggleSidebar => "Toggle sidebar",
             Self::FocusSearch => "Focus search",
+            Self::VoiceSearch => "Voice search",
             Self::Refresh => "Refresh",
             Self::NavBack => "Back",
             Self::NavForward => "Forward",
@@ -285,6 +289,7 @@ impl Action {
             Self::Stats => "shift+i",
             Self::ToggleSidebar => "ctrl+b",
             Self::FocusSearch => "/",
+            Self::VoiceSearch => "ctrl+shift+s",
             Self::Refresh => "ctrl+r",
             Self::NavBack => "alt+left",
             Self::NavForward => "alt+right",
@@ -341,6 +346,7 @@ impl Action {
             | Self::Stats => Category::View,
             Self::ToggleSidebar
             | Self::FocusSearch
+            | Self::VoiceSearch
             | Self::Refresh
             | Self::NavBack
             | Self::NavForward
@@ -730,6 +736,14 @@ mod tests {
         assert!(matches_bind(&map, Action::ZoomIn, &KeyBind::parse("ctrl++").unwrap()));
         assert!(matches_bind(&map, Action::ZoomIn, &KeyBind::parse("ctrl+shift+=").unwrap()));
         assert!(matches_bind(&map, Action::ZoomOut, &KeyBind::parse("ctrl+shift+-").unwrap()));
+    }
+
+    #[test]
+    fn voice_search_shortcut_is_registered_and_valid() {
+        let map = HashMap::new();
+        assert_eq!(Action::VoiceSearch.id(), "voice_search");
+        assert_eq!(Action::VoiceSearch.category(), Category::Navigation);
+        assert!(matches_bind(&map, Action::VoiceSearch, &KeyBind::parse("ctrl+shift+s").unwrap()));
     }
 }
 

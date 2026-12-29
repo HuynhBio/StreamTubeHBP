@@ -119,6 +119,7 @@ pub struct Player {
     last_time: f64,
     pub sb_prompt: Option<Segment>,
     muted_by_sb: bool,
+    muted_by_voice: bool,
     /// when the ambient colour last changed (see `MpvEvent::Frame`)
     ambient_at: std::time::Instant,
     pub caption: Option<usize>,
@@ -373,6 +374,7 @@ impl Player {
             last_time: 0.0,
             sb_prompt: None,
             muted_by_sb: false,
+            muted_by_voice: false,
             ambient_at: std::time::Instant::now(),
             caption: None,
             sub_text: String::new(),
@@ -709,6 +711,9 @@ impl Player {
         }
         match created {
             Ok(m) => {
+                if self.effective_mute() {
+                    m.set_flag("mute", true);
+                }
                 self.mpv = Some(m.clone());
                 self.engine_generation += 1;
                 self.apply_ab_loop();
@@ -945,9 +950,9 @@ impl Player {
                     ("speed", PropValue::Double(s)) => self.speed = s,
                     ("volume", PropValue::Double(v)) => self.volume = v,
                     ("container-fps", PropValue::Double(f)) => self.fps = f,
-                    // a SponsorBlock mute segment isn't the user muting: keep `muted` the
-                    // user's own choice, or leaving the segment never unmutes (#322)
-                    ("mute", PropValue::Flag(m)) if !self.muted_by_sb => self.muted = m,
+                    // a SponsorBlock mute segment or temporary voice-search mute isn't the user
+                    // muting: keep `muted` as the user's own choice (#322)
+                    ("mute", PropValue::Flag(m)) if should_record_mpv_mute_prop(self.muted_by_sb, self.muted_by_voice) => self.muted = m,
                     ("dwidth", PropValue::Double(w)) => self.video_size.0 = w,
                     ("dheight", PropValue::Double(h)) => self.video_size.1 = h,
                     ("video-params/rotate", PropValue::Double(deg)) => {
@@ -1390,11 +1395,26 @@ impl Player {
         self.sb_prompt = prompt;
     }
 
+    fn effective_mute(&self) -> bool {
+        effective_mute_flags(self.muted, self.muted_by_sb, self.muted_by_voice)
+    }
+
     fn set_muted_by_sb(&mut self, on: bool) {
         if on != self.muted_by_sb {
             self.muted_by_sb = on;
             if let Some(m) = &self.mpv {
-                m.set_flag("mute", on || self.muted);
+                m.set_flag("mute", self.effective_mute());
+            }
+        }
+    }
+
+    /// Temporarily mutes playback while the voice-search microphone is listening,
+    /// without altering the user's saved `muted` state or SponsorBlock mute segments.
+    pub fn set_muted_by_voice(&mut self, on: bool) {
+        if on != self.muted_by_voice {
+            self.muted_by_voice = on;
+            if let Some(m) = &self.mpv {
+                m.set_flag("mute", self.effective_mute());
             }
         }
     }
@@ -2878,7 +2898,7 @@ impl Player {
         }
         if let Some(m) = &self.mpv {
             m.set_f64("volume", v);
-            if unmute && !self.muted_by_sb {
+            if unmute && should_record_mpv_mute_prop(self.muted_by_sb, self.muted_by_voice) {
                 m.set_flag("mute", false);
             }
         }
@@ -2906,7 +2926,7 @@ impl Player {
     pub fn toggle_mute(&mut self) {
         self.muted = !self.muted;
         if let Some(m) = &self.mpv {
-            m.set_flag("mute", self.muted || self.muted_by_sb);
+            m.set_flag("mute", self.effective_mute());
         }
     }
 
@@ -4410,5 +4430,35 @@ mod live_start_tests {
         assert_eq!(start_position_for_play(false, None, true, || Some(345.0)), Some(345.0));
         assert_eq!(start_position_for_play(false, None, false, || Some(345.0)), None);
         assert_eq!(start_position_for_play(false, Some(60.0), true, || Some(345.0)), Some(60.0));
+    }
+}
+
+const fn effective_mute_flags(user_muted: bool, muted_by_sb: bool, muted_by_voice: bool) -> bool {
+    user_muted || muted_by_sb || muted_by_voice
+}
+
+const fn should_record_mpv_mute_prop(muted_by_sb: bool, muted_by_voice: bool) -> bool {
+    !muted_by_sb && !muted_by_voice
+}
+
+#[cfg(test)]
+mod voice_mute_tests {
+    use super::{effective_mute_flags, should_record_mpv_mute_prop};
+
+    #[test]
+    fn voice_search_mute_composes_with_user_and_sponsorblock_mute() {
+        assert!(!effective_mute_flags(false, false, false));
+        assert!(effective_mute_flags(true, false, false));
+        assert!(effective_mute_flags(false, true, false));
+        assert!(effective_mute_flags(false, false, true));
+        assert!(effective_mute_flags(true, true, false));
+        assert!(effective_mute_flags(true, false, true));
+        assert!(effective_mute_flags(false, true, true));
+        assert!(effective_mute_flags(true, true, true));
+
+        assert!(should_record_mpv_mute_prop(false, false));
+        assert!(!should_record_mpv_mute_prop(true, false));
+        assert!(!should_record_mpv_mute_prop(false, true));
+        assert!(!should_record_mpv_mute_prop(true, true));
     }
 }

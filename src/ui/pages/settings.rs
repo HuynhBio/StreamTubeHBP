@@ -73,6 +73,10 @@ pub struct SettingsPage {
     data_counts: (usize, usize, usize),
     counts_gen: Option<u64>,
     counts_requested: Option<u64>,
+    voice_packs_bytes: std::collections::HashMap<&'static str, u64>,
+    voice_vad_ready: bool,
+    voice_gen: Option<u64>,
+    voice_requested: Option<u64>,
     _subs: Vec<Subscription>,
 }
 
@@ -210,13 +214,297 @@ impl SettingsPage {
             data_counts: (0, 0, 0),
             counts_gen: None,
             counts_requested: None,
+            voice_packs_bytes: std::collections::HashMap::new(),
+            voice_vad_ready: false,
+            voice_gen: None,
+            voice_requested: None,
             _subs: subs,
         };
         page.load_sb_stats(cx);
         page.check_tools(cx);
         page.ensure_data_counts(cx);
+        page.ensure_voice_packs(cx);
         page.section = Section::General;
         page
+    }
+
+    fn ensure_voice_packs(&mut self, cx: &mut Context<Self>) {
+        if !crate::voice_search::is_supported() {
+            return;
+        }
+        let generation = crate::voice_search::models::models_generation();
+        if self.voice_gen == Some(generation) || self.voice_requested == Some(generation) {
+            return;
+        }
+        self.voice_requested = Some(generation);
+        cx.spawn(async move |this, cx| {
+            let (vad_ready, map) = cx
+                .background_executor()
+                .spawn(async move {
+                    let vad = crate::voice_search::models::is_vad_installed();
+                    let mut map = std::collections::HashMap::new();
+                    for pack in crate::voice_search::catalog::PACKS {
+                        if let Some(bytes) = crate::voice_search::models::installed_pack_bytes(pack.id) {
+                            map.insert(pack.id, bytes);
+                        }
+                    }
+                    (vad, map)
+                })
+                .await;
+            let _ = this.update(cx, |t, cx| {
+                if t.voice_requested == Some(generation) {
+                    t.voice_requested = None;
+                }
+                if t.voice_gen.is_none_or(|g| g <= generation) {
+                    t.voice_vad_ready = vad_ready;
+                    t.voice_packs_bytes = map;
+                    t.voice_gen = Some(generation);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn voice_language(&self, current: &str, app_lang: AppLanguage, cx: &mut Context<Self>) -> AnyElement {
+        let (_, _, auto_resolved_label) = crate::voice_search::catalog::resolve_voice_target("", app_lang);
+        let auto_label = t("Automatic (follow app language)").to_string();
+        let mut label = if current.trim().is_empty() {
+            format!("{auto_label} — {auto_resolved_label}")
+        } else {
+            String::new()
+        };
+        let mut items = Vec::with_capacity(crate::voice_search::catalog::LANGUAGE_OPTIONS.len() + 1);
+        items.push((
+            auto_label,
+            auto_resolved_label.to_string(),
+            current.trim().is_empty(),
+            String::new(),
+        ));
+        for opt in crate::voice_search::catalog::LANGUAGE_OPTIONS {
+            let selected = current.eq_ignore_ascii_case(opt.code);
+            if selected {
+                label = opt.label.to_string();
+            }
+            items.push((
+                opt.label.to_string(),
+                opt.pack_id.to_string(),
+                selected,
+                opt.code.to_string(),
+            ));
+        }
+        if label.is_empty() {
+            label = format!("{} — {auto_resolved_label}", t("Automatic (follow app language)"));
+        }
+        self.select("voice-lang", label, 300., items, |s, v| s.voice_search_lang = v, cx)
+    }
+
+    fn render_voice_search_group(&self, s: &Settings, cx: &mut Context<Self>) -> Option<Div> {
+        if !crate::voice_search::is_supported() {
+            return None;
+        }
+        let p = pal(cx);
+        let (active_pack, _, _) = crate::voice_search::catalog::resolve_voice_target(&s.voice_search_lang, s.app_language);
+        let models_dir = crate::voice_search::models::models_dir();
+        let models_dir_display = models_dir.display().to_string();
+        let vad_ready = self.voice_vad_ready;
+
+        // Show the active pack first, followed by any other installed or downloading packs.
+        let mut shown_packs: Vec<&'static crate::voice_search::catalog::VoicePack> = vec![active_pack];
+        for pack in crate::voice_search::catalog::PACKS {
+            if pack.id != active_pack.id
+                && (self.voice_packs_bytes.contains_key(pack.id)
+                    || crate::voice_search::pack_download_progress(pack.id).is_some())
+            {
+                shown_packs.push(pack);
+            }
+        }
+
+        let mut pack_rows = div().flex().flex_col().gap_2().w_full();
+        for pack in shown_packs {
+            let pack_id = pack.id;
+            let is_active = pack_id == active_pack.id;
+            let installed_bytes = self.voice_packs_bytes.get(pack_id).copied();
+            let dl_progress = crate::voice_search::pack_download_progress(pack_id);
+            let ready = vad_ready && installed_bytes.is_some();
+
+            let status_text = if let Some(prog) = dl_progress {
+                let pct = (prog.clamp(0.0, 1.0) * 100.0).round() as u32;
+                tf!("Downloading… {0}%", pct)
+            } else if let Some(bytes) = installed_bytes {
+                let mb = bytes as f64 / (1024.0 * 1024.0);
+                if ready {
+                    tf!("Installed ({0} MB)", format_args!("{mb:.1}"))
+                } else {
+                    tf!("Missing VAD ({0} MB)", format_args!("{mb:.1}"))
+                }
+            } else {
+                t("Not downloaded (~35 MB)").to_string()
+            };
+
+            let action_el: AnyElement = if dl_progress.is_some() {
+                div()
+                    .id(SharedString::from(format!("vs-cancel-{pack_id}")))
+                    .px_2p5()
+                    .py_1()
+                    .rounded(p.metrics.radius_control)
+                    .bg(p.surface_3)
+                    .border_1()
+                    .border_color(p.border_subtle)
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.text_primary)
+                    .cursor_pointer()
+                    .hover(move |st| st.bg(p.hover))
+                    .child(t("Cancel").to_string())
+                    .on_click(move |_, _, _| {
+                        crate::voice_search::cancel_pack_download(pack_id);
+                    })
+                    .into_any_element()
+            } else if ready {
+                div()
+                    .id(SharedString::from(format!("vs-del-{pack_id}")))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2p5()
+                    .py_1()
+                    .rounded(p.metrics.radius_control)
+                    .bg(p.surface_3)
+                    .border_1()
+                    .border_color(p.border_subtle)
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.text_secondary)
+                    .cursor_pointer()
+                    .hover(move |st| st.bg(p.hover).text_color(p.text_primary))
+                    .child(icon("trash-2").size_3p5().text_color(p.text_secondary))
+                    .child(t("Delete").to_string())
+                    .on_click(move |_, _, cx| {
+                        match crate::voice_search::models::delete_pack(pack_id) {
+                            Ok(()) => {
+                                toast(cx, t("Voice model deleted"));
+                                crate::ui::app::notify_visible_pages(cx);
+                            }
+                            Err(e) => toast(cx, e.to_string()),
+                        }
+                    })
+                    .into_any_element()
+            } else {
+                div()
+                    .id(SharedString::from(format!("vs-dl-{pack_id}")))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2p5()
+                    .py_1()
+                    .rounded(p.metrics.radius_control)
+                    .bg(p.accent)
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(white())
+                    .cursor_pointer()
+                    .hover(|st| st.opacity(0.9))
+                    .child(icon("download").size_3p5().text_color(white()))
+                    .child(t("Download").to_string())
+                    .on_click(move |_, _, cx| {
+                        crate::voice_search::download_pack_in_background(pack_id, cx);
+                    })
+                    .into_any_element()
+            };
+
+            pack_rows = pack_rows.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .rounded(p.metrics.radius_control)
+                    .bg(p.surface_1)
+                    .border_1()
+                    .border_color(if is_active { p.accent.opacity(0.45) } else { p.border_subtle })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text_primary).child(pack.label))
+                                    .when(is_active, |d| {
+                                        d.child(
+                                            div()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .bg(p.accent.opacity(0.16))
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(p.accent)
+                                                .child(t("Active").to_string()),
+                                        )
+                                    }),
+                            )
+                            .child(div().text_xs().text_color(p.text_secondary).child(format!("{pack_id}.tzf · {status_text}"))),
+                    )
+                    .child(div().flex_none().child(action_el)),
+            );
+        }
+
+        let dir_for_open = models_dir.clone();
+        let footer = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .flex_wrap()
+            .gap_2()
+            .pt_1()
+            .child(div().text_xs().text_color(p.text_muted).truncate().child(models_dir_display))
+            .child(
+                pill("voice-open-dir", Some("folder-open"), "Open folder", cx).on_click(move |_, _, cx| {
+                    let _ = std::fs::create_dir_all(&dir_for_open);
+                    if let Err(e) = open::that_detached(&dir_for_open) {
+                        toast(cx, e.to_string());
+                    }
+                }),
+            );
+
+        group(
+            "Voice search",
+            |c, cx| {
+                c.child(row(
+                    "Enable voice search",
+                    "Show a microphone button in the search bar for on-device TinyASR speech recognition",
+                    switch("voice-search-enabled", s.voice_search_enabled, |s, v| s.voice_search_enabled = v, cx),
+                    cx,
+                ))
+                .child(row(
+                    "Mute video while listening",
+                    "Temporarily mute playing videos while the microphone is active",
+                    switch("voice-search-mute", s.voice_search_mute_player, |s, v| s.voice_search_mute_player = v, cx),
+                    cx,
+                ))
+                .child(row(
+                    "Voice recognition language",
+                    "Speech recognition model language (downloaded on demand)",
+                    self.voice_language(&s.voice_search_lang, s.app_language, cx),
+                    cx,
+                ))
+                .child(stacked_row(
+                    "Voice model packs",
+                    "Models are stored locally in the tinyasr folder (~35 MB per pack) and unloaded from RAM when idle",
+                    div().flex().flex_col().gap_2().child(pack_rows).child(footer),
+                    cx,
+                ))
+            },
+            cx,
+        )
     }
 
     fn ensure_data_counts(&mut self, cx: &mut Context<Self>) {
@@ -2667,6 +2955,7 @@ impl SettingsPage {
         );
 
         let custom_themes_group = self.render_custom_themes_group(&s, cx);
+        let voice_search_group = self.render_voice_search_group(&s, cx);
 
         div()
             .flex()
@@ -2676,6 +2965,7 @@ impl SettingsPage {
             .children(appearance_group)
             .children(custom_themes_group)
             .children(locale_group)
+            .children(voice_search_group)
     }
 
     fn player(&self, cx: &mut Context<Self>) -> Div {
@@ -4183,6 +4473,9 @@ impl Render for SettingsPage {
                         cx.notify();
                     })),
             );
+        }
+        if self.section == Section::General || !query.is_empty() {
+            self.ensure_voice_packs(cx);
         }
         if self.section == Section::PrivacyNetwork || !query.is_empty() {
             self.ensure_data_counts(cx);

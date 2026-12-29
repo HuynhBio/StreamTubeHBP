@@ -165,6 +165,7 @@ impl Pal {
         if self.dark { rgb(0x4a4a4a).into() } else { rgb(0xd4d4d4).into() }
     }
 
+    #[cfg(test)]
     pub fn new(style: crate::store::UiStyle, dark: bool, accent: u32, bg_opacity: f32) -> Self {
         Self::with_custom(style, dark, accent, bg_opacity, crate::theme::LayerOpacity::default(), None)
     }

@@ -341,6 +341,15 @@ pub struct Settings {
     /// show original live chat message alongside translation
     #[serde(default = "default_sub_bilingual")]
     pub chat_bilingual: bool,
+    /// show microphone button in search bar for on-device TinyASR voice search
+    #[serde(default = "default_true")]
+    pub voice_search_enabled: bool,
+    /// language override for voice search ("" = follow app language)
+    #[serde(default)]
+    pub voice_search_lang: String,
+    /// temporarily mute playing videos while microphone is listening
+    #[serde(default = "default_true")]
+    pub voice_search_mute_player: bool,
 }
 
 fn default_true() -> bool {
@@ -523,6 +532,9 @@ impl Default for Settings {
             original_audio: true,
             hover_preview: true,
             shortcuts: HashMap::new(),
+            voice_search_enabled: true,
+            voice_search_lang: String::new(),
+            voice_search_mute_player: true,
         }
     }
 }
@@ -2720,5 +2732,25 @@ mod audit_security_and_logic_tests {
         assert_eq!(secret_get(key).as_deref(), Some("legacy-plaintext-value"));
 
         let _ = db().lock().execute("DELETE FROM kv WHERE key=?1", [key]);
+    }
+
+    #[test]
+    fn voice_search_settings_deserialize_with_backward_compatible_defaults() {
+        let def = Settings::default();
+        assert!(def.voice_search_enabled);
+        assert_eq!(def.voice_search_lang, "");
+        assert!(def.voice_search_mute_player);
+
+        // Simulate a legacy settings.json written before voice_search_* fields existed
+        let mut legacy = serde_json::to_value(&def).unwrap();
+        let obj = legacy.as_object_mut().unwrap();
+        obj.remove("voice_search_enabled");
+        obj.remove("voice_search_lang");
+        obj.remove("voice_search_mute_player");
+
+        let parsed: Settings = serde_json::from_value(legacy).unwrap();
+        assert!(parsed.voice_search_enabled, "legacy config should enable voice search by default");
+        assert_eq!(parsed.voice_search_lang, "");
+        assert!(parsed.voice_search_mute_player, "legacy config should mute player during voice search by default");
     }
 }

@@ -5,8 +5,15 @@ edition = "2024"
 description = "A YouTube desktop client in Rust + GPUI with SponsorBlock, DeArrow, RYD, local subscriptions & more"
 license = "MIT"
 
+[features]
+default = ["voice-search"]
+voice-search = ["dep:tinyasr", "dep:cpal", "dep:flate2"]
+
 [dependencies]
 gpui-kit = "0.10"
+tinyasr = { version = "0.1", optional = true }
+cpal = { version = "0.15", optional = true }
+flate2 = { version = "1", optional = true }
 mimalloc = { version = "0.1", default-features = false }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
