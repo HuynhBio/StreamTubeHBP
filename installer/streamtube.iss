@@ -54,6 +54,9 @@ Source: "{#Root}\third_party\mpv\libmpv-2.dll"; DestDir: "{app}"; Flags: ignorev
 Source: "{#Root}\third_party\vulkan\vulkan-1.dll"; DestDir: "{app}\vulkan"; Flags: ignoreversion
 Source: "{#Root}\third_party\vulkan\LICENSE.txt"; DestDir: "{app}\vulkan"; Flags: ignoreversion
 Source: "{#Root}\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "{#Root}\assets\licenses\libmpv-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Root}\assets\licenses\tinyasr-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Root}\assets\licenses\THIRD_PARTY_LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Root}\README.md"; DestDir: "{app}"; Flags: ignoreversion; Check: IsPortableUpdate
 
 [Icons]

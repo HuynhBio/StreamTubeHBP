@@ -47,7 +47,7 @@ jobs:
           cp packaging/linux/streamtube.desktop packaging/linux/install.sh "dist/$name/"
           chmod +x "dist/$name/install.sh"
           cp assets/logo.png "dist/$name/streamtube.png"
-          cp LICENSE README.md "dist/$name/"
+          cp LICENSE README.md assets/licenses/tinyasr-LICENSE.txt assets/licenses/THIRD_PARTY_LICENSES.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           echo "file=dist/$name.tar.gz" >> "$GITHUB_OUTPUT"
 
@@ -68,6 +68,8 @@ jobs:
           install -Dm644 assets/logo.svg "$root/usr/share/icons/hicolor/scalable/apps/streamtube.svg"
           install -Dm644 packaging/linux/io.github.avaneesh_inamdar.StreamTube.metainfo.xml "$root/usr/share/metainfo/io.github.avaneesh_inamdar.StreamTube.metainfo.xml"
           install -Dm644 LICENSE "$root/usr/share/doc/streamtube/LICENSE"
+          install -Dm644 assets/licenses/tinyasr-LICENSE.txt "$root/usr/share/doc/streamtube/tinyasr-LICENSE.txt"
+          install -Dm644 assets/licenses/THIRD_PARTY_LICENSES.md "$root/usr/share/doc/streamtube/THIRD_PARTY_LICENSES.md"
           install -Dm644 README.md "$root/usr/share/doc/streamtube/README.md"
 
           # shared libraries the binary links against, as Debian package names
@@ -78,7 +80,7 @@ jobs:
 
           common=(
             -s dir -C "$root" -n streamtube -v "$pkgver" -a x86_64
-            --license MIT --url "https://github.com/HuynhBio/Stream-Tube-Desktop"
+            --license GPL-3.0-or-later --url "https://github.com/HuynhBio/Stream-Tube-Desktop"
             --maintainer "Stream Tube <noreply@github.com>"
             --description "Stream Tube - a fast native YouTube client with SponsorBlock, DeArrow and Return YouTube Dislike"
             --category video
@@ -212,6 +214,8 @@ jobs:
           install -Dm644 assets/logo.png "$app/usr/share/icons/hicolor/256x256/apps/streamtube.png"
           install -Dm644 assets/logo.svg "$app/usr/share/icons/hicolor/scalable/apps/streamtube.svg"
           install -Dm644 LICENSE "$app/usr/share/doc/streamtube/LICENSE"
+          install -Dm644 assets/licenses/tinyasr-LICENSE.txt "$app/usr/share/doc/streamtube/tinyasr-LICENSE.txt"
+          install -Dm644 assets/licenses/THIRD_PARTY_LICENSES.md "$app/usr/share/doc/streamtube/THIRD_PARTY_LICENSES.md"
           mkdir -p "$app/usr/share/metainfo"
           sed "s|>streamtube.desktop<|>$cid.desktop<|" "packaging/linux/$cid.metainfo.xml" > "$app/usr/share/metainfo/$cid.metainfo.xml"
           desktop-file-validate "$app/usr/share/applications/$cid.desktop" || true

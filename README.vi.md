@@ -30,6 +30,9 @@
 - **Trình phát libmpv & bộ lấy nguồn đa client tốc độ cao**: Hỗ trợ đến 4K, giải mã phần cứng, ưu tiên codec (AV1/VP9/H.264 — **Enhanced bitrate** chỉ ghi đè khi có luồng Premium thực sự), chọn client linh hoạt (`Tự động`, `TV`, `visionOS`, `Android VR`, `yt-dlp`) tự động dự phòng sang `yt-dlp` kèm **tải trước song song (parallel opening prefetch)** cho cả luồng HLS và Adaptive DASH EDL, thanh tiêu đề & tên kênh kiểu YouTube phía trên video, tùy biến phụ đề, danh sách chương, tỷ lệ siêu rộng, xoay video, lặp A-B, tua từng khung hình, chế độ Âm nhạc, **tự nhận diện trình phát bên ngoài** đã cài trên máy (VLC, mpv, MPC-HC/BE, PotPlayer, Celluloid, Haruna,...) và **tự động dừng thông minh** khi cửa sổ thu nhỏ hoặc bị cửa sổ khác che khuất (không dừng nhầm khi chia đôi màn hình hoặc ở chế độ Âm nhạc, hỗ trợ Windows & Linux).
 - **Hình trong hình (PiP) & Mini-player đa màn hình**: Thay đổi kích thước tự do từ 4 cạnh & 4 góc, luôn mở gọn tại góc dưới bên phải đúng màn hình đang chứa cửa sổ Stream Tube và phóng to trở về đúng hiện trạng tab/video trước đó; tự động hiện **trình phát thu nhỏ khi cuộn trang** xem video xuống phần bình luận (mặc định bật, có thể tắt trong Cài đặt).
 - **Đa cửa sổ, thanh điều khiển thích ứng & tab kiểu trình duyệt**: Kéo-thả tách/gộp tab giữa nhiều cửa sổ (cửa sổ mới kế thừa kích thước cửa sổ gốc và tự căn nằm gọn trong vùng làm việc màn hình), thanh điều khiển phía trên tự thu gọn kèm menu tràn để không mất biểu tượng truy cập nhanh khi thu hẹp cửa sổ, giữ đúng thứ tự các tab mở ngầm (chuột giữa / `Ctrl+Click`), **Tab ẩn danh**, mở nhanh link YouTube (`Ctrl+O`), mặc định khôi phục trạng thái phiên trước khi khởi động và phát độc lập nhiều tab.
+- **5 phong cách giao diện, Chủ đề tùy chỉnh & Độ trong suốt theo lớp**: Chuyển nhanh giữa 5 phong cách **Obsidian**, **Cinema**, **Bento**, **Tiling** và **Editorial**; bộ tạo **Chủ đề tùy chỉnh** với 14 nhóm màu (thanh trượt HSLA trực tiếp, nhập mã hex `#RRGGBB`/`#RRGGBBAA`, bảng màu tuyển chọn, xuất/nhập JSON); tùy chỉnh **độ mờ nền cửa sổ** và **độ trong suốt độc lập theo từng lớp**.
+- **Tìm kiếm bằng giọng nói ngay trên máy (TinyASR + nhận diện song ngữ)**: Chuyển giọng nói thành văn bản hoàn toàn cục bộ ngay tại ô tìm kiếm (không cần API đám mây) với bộ lọc thông cao 80 Hz, Soft AGC có noise gate, giải mã 2 tầng (`beam = 1` trực tiếp → `beam = 4` toàn câu khi hoàn tất), **tự nhận diện song ngữ** bằng `tinylid` (~4.4 MB), nút chuyển nhanh 1 chạm (`VI` / `EN`,...), **chip gợi ý YouTube** bấm chọn trực tiếp khi đang nói & tự động sửa lỗi trộn ngôn ngữ, tự tắt tiếng video khi bật mic và tải gói mô hình theo nhu cầu (~35 MB, tự giải phóng RAM khi nhàn rỗi).
+- **Khởi động nhanh & tối ưu tài nguyên GPUI**: Trì hoãn tác vụ nền sau khi mở cửa sổ, truy vấn SQLite không chặn luồng dựng hình với bộ nhớ đệm, ảo hóa danh sách động (`uniform_list`/`list`), tối ưu đường nóng bằng `Arc`/`SharedString`, giới hạn phạm vi `cx.notify()` và dùng bộ cấp phát bộ nhớ `mimalloc`.
 - **Chuyển động giao diện mượt trên cả Windows & Linux**: Ngăn kéo menu trượt kiểu YouTube web và hệ thống hiệu ứng dựng bằng GPU trên toàn ứng dụng (không gây giật bố cục lưới trên cả Windows, Wayland và X11), cho phép chuyển đổi giữa 4 chế độ (**Tiêu chuẩn**, **Uyển chuyển**, **Tối giản**, **Tắt**).
 - **Trực tiếp, Công chiếu & Shorts**: Luôn mở livestream ngay tại **mép trực tiếp** kèm nút `LIVE` lớn dễ bấm để nhảy về giây mới nhất, chọn chất lượng HLS, khung chat trực tiếp, màn hình chờ công chiếu (ảnh nền + đúng múi giờ máy), hiển thị **số người đang xem theo thời gian thực** (thumbnail, trình phát, mini-player, PiP), trình phát Shorts có nút **Tự lướt** và tùy chọn hiện ngày đăng & lượt xem.
 - **Quản lý kênh đăng ký thông minh**: Hỗ trợ đăng ký cục bộ hoặc đồng bộ Google, **Kênh yêu thích**, tự động phân loại & tạo tab riêng cho **Trực tiếp** (gồm cả đang công chiếu), **Sắp trực tiếp** (gồm cả sắp công chiếu, sắp xếp theo thời gian chờ ngắn nhất và lọc sự kiện đã quá giờ), **Video mới**, lọc **Kênh lâu không đăng** (tính cả Shorts) và **Kênh đã xóa / bị khóa** kèm hủy đăng ký hàng loạt.
@@ -37,7 +40,7 @@
 - **Nhận diện nhạc miễn phí**: Hiển thị thẻ *Nhạc trong video này* (Content ID) kết hợp nút **Nhận diện nhạc** dùng dấu vân tay âm thanh **Shazam v2** thuần Rust ngay trên trình phát (không cần API key).
 - **Xem offline & tải xuống**: Thư viện **Video offline** tách biệt (mặc định bật ở mức 720p), tự động chuyển chế độ offline khi mất mạng, nút chọn nhanh & mở thư mục trực tiếp cho cả thư mục tải xuống và lưu offline, bảng **quản lý dung lượng ổ đĩa** (GB/% & biểu đồ Thanh/Tròn) kèm cảnh báo & giới hạn khóa tùy chỉnh; tải video đa luồng âm thanh & phụ đề qua `yt-dlp` và `FFmpeg`.
 - **Cài đặt 8 mục gọn gàng & 16 ngôn ngữ đồng bộ**: Bố cục 8 mục chia thẻ nhóm con rõ ràng, menu thả xuống hiển thị nổi không bị khung che và tự cuộn tới tùy chọn đang chọn, tùy chỉnh phím tắt đầy đủ kèm tìm kiếm trực tiếp; đồng bộ toàn bộ **16 ngôn ngữ** (`en`, `vi`, `ar`, `az`, `de`, `es-419`, `fr`, `ja`, `kk`, `pl`, `pt`, `ru`, `tr`, `uk`, `zh-CN`, `zh-TW`).
-- **Tăng cường bảo mật & Chế độ di động (Portable)**: Đã gỡ bỏ tự động cập nhật ngầm; ghim phiên bản trình giải JS YouTube (`yt-dlp/ejs 0.9+`) kiểm tra SHA-256, chạy trong sandbox (Deno không cấp quyền kèm tự động dự phòng sang QuickJS tích hợp) và chỉ cập nhật thủ công/khi giải mã lỗi; kiểm tra chặt liên kết `http`/`https` và giải nén an toàn. Tạo file rỗng `streamtube.portable` cạnh file thực thi để lưu gọn `config/`, `offline/`, `yt-dlp/` và `ffmpeg/` trong cùng thư mục.
+- **Tăng cường bảo mật & Chế độ di động (Portable)**: Đã gỡ bỏ tự động cập nhật ngầm; ghim phiên bản trình giải JS YouTube (`yt-dlp/ejs 0.9+`) kiểm tra SHA-256, chạy trong sandbox (Deno không cấp quyền kèm tự động dự phòng sang QuickJS tích hợp) và chỉ cập nhật thủ công/khi giải mã lỗi; kiểm tra chặt liên kết `http`/`https` và giải nén an toàn. Tạo file rỗng `streamtube.portable` cạnh file thực thi để lưu gọn `config/`, `offline/`, `tinyasr/`, `yt-dlp/` và `ffmpeg/` trong cùng thư mục.
 
 ## Cài đặt
 
@@ -56,7 +59,7 @@ New-Item -ItemType File -Path .\streamtube.portable
 touch ./streamtube.portable
 ```
 
-Toàn bộ cấu hình/CSDL (`config/`), công cụ (`yt-dlp/`, `ffmpeg/`) và video offline (`offline/`) sẽ lưu gọn trong thư mục chạy. Xóa file này để quay về chế độ bình thường.
+Toàn bộ cấu hình/CSDL (`config/`), mô hình nhận diện giọng nói (`tinyasr/`), công cụ (`yt-dlp/`, `ffmpeg/`) và video offline (`offline/`) sẽ lưu gọn trong thư mục chạy. Xóa file này để quay về chế độ bình thường.
 
 ## Biên dịch từ mã nguồn
 
@@ -68,9 +71,18 @@ cd Stream-Tube-Desktop
 cargo build --release
 ```
 
+Để biên dịch bản không bao gồm tìm kiếm bằng giọng nói (`tinyasr` / `cpal`), thêm cờ `--no-default-features`:
+
+```powershell
+cargo build --release --no-default-features
+```
+
 Trên Linux, cài các gói trong [`.github/workflows/linux.yml`](.github/workflows/linux.yml) trước khi chạy `cargo build --release`.
 
 ## Giấy phép
 
-[MIT](LICENSE) · Dự án độc lập, không liên kết với YouTube hay Google.
-*(Bản mô tả chi tiết cũ được lưu dự phòng tại [README.vi.backup.md](README.vi.backup.md).)*
+- **Mã nguồn Stream Tube**: [MIT](LICENSE)
+- **Bản biên dịch mặc định**: Tuân theo **GNU GPL v3.0 trở lên** do liên kết tĩnh [tinyasr](assets/licenses/tinyasr-LICENSE.txt) (`GPL-3.0-or-later`, có thể loại bỏ bằng `--no-default-features`) và đi kèm [libmpv](assets/licenses/libmpv-LICENSE.txt) (`GPLv3` trên Windows).
+- **Giấy phép bên thứ ba**: Xem chi tiết tại [assets/licenses/THIRD_PARTY_LICENSES.md](assets/licenses/THIRD_PARTY_LICENSES.md).
+
+Dự án độc lập, không liên kết với YouTube hay Google. *(Bản mô tả chi tiết cũ được lưu dự phòng tại [README.vi.backup.md](README.vi.backup.md).)*

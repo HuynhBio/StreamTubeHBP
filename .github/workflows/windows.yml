@@ -109,6 +109,7 @@ jobs:
           New-Item -ItemType Directory -Force "dist/$name/vulkan" | Out-Null
           Copy-Item third_party/vulkan/vulkan-1.dll, third_party/vulkan/LICENSE.txt "dist/$name/vulkan/"
           Copy-Item LICENSE "dist/$name/LICENSE.txt"
+          Copy-Item assets/licenses/libmpv-LICENSE.txt, assets/licenses/tinyasr-LICENSE.txt, assets/licenses/THIRD_PARTY_LICENSES.md "dist/$name/"
           Compress-Archive -Path "dist/$name/*" -DestinationPath "dist/$name.zip"
           Remove-Item -Recurse "dist/$name"
           Get-ChildItem dist

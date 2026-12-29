@@ -30,6 +30,9 @@
 - **Native libmpv playback & fast multi-client engine**: Up to 4K with hardware decoding, AV1/VP9/H.264 codec preference (with smart **Enhanced bitrate** for genuine Premium streams), resilient multi-client resolution (`Auto`, `TV`, `visionOS`, `Android VR`, `yt-dlp`) with automatic fallback to `yt-dlp` and **parallel opening prefetch** for both HLS and Adaptive DASH EDL streams, YouTube-style top title & channel overlay, custom subtitle styling, chapters, ultrawide aspect ratios, video rotation, A-B repeat, frame stepping, Music mode, **auto-detected external player** picker (VLC, mpv, MPC-HC/BE, PotPlayer, Celluloid, Haruna, etc.), and **smart auto-pause** when minimized or covered by another window (split-screen & Music-mode aware on Windows and Linux).
 - **Multi-monitor Picture-in-Picture & Miniplayer**: Resizable PiP from all 4 edges & corners, opening consistently at the bottom-right corner of the active Stream Tube window's monitor and seamlessly restoring back to the exact Watch/Shorts state on expand; automatic **mini player while scrolling** past the video to comments on watch pages (enabled by default, toggleable in Settings).
 - **Browser-style tabs, adaptive top bar & multi-window**: Multi-window drag-and-drop tab tear-off/merge (new windows inherit the active window's size and stay clamped inside screen work-area bounds), responsive top bar with compact layout & overflow menu so quick-access icons never disappear in narrow windows, ordered background tabs (middle-click / `Ctrl+Click` line up in open order), **Incognito tabs**, quick `Ctrl+O` YouTube link opener, session restore on startup, and independent multi-tab playback.
+- **5 UI styles, custom themes & layered transparency**: Switch between **Obsidian**, **Cinema**, **Bento**, **Tiling**, and **Editorial** layouts; build and share **Custom themes** across 14 color slots (live HSLA sliders, `#RRGGBB`/`#RRGGBBAA` hex input, curated swatches, JSON import/export); fine-tune global window **background opacity** and independent **per-layer transparency**.
+- **On-device Voice Search (TinyASR + Bilingual Auto-LID)**: Private, local speech-to-text right in the search bar (no cloud speech API) with an 80 Hz high-pass filter, noise-gated Soft AGC, two-tier decoding (`beam = 1` live preview → `beam = 4` full-context finalization), **bilingual auto-detection** via `tinylid` (~4.4 MB), 1-click language switcher pills (`VI` / `EN`, etc.), live clickable **YouTube Suggest** chips & smart mixed-language refinement, automatic playback muting while listening, and on-demand model packs (~35 MB) auto-evicted from RAM when idle.
+- **Fast startup & low-overhead GPUI performance**: Deferred post-window background initialization, non-blocking cached SQLite reads, virtualized dynamic lists (`uniform_list`/`list`), zero-copy `Arc`/`SharedString` hot paths, scoped view notifications, and `mimalloc` global allocator.
 - **GPU-smooth cross-platform UI animations**: Smooth YouTube-style slide-over sidebar drawer and GPU-driven transitions across menus, dialogs, and pages on both Windows and Linux (Wayland & X11) without mid-animation grid reflows, selectable across 4 presets (**Standard**, **Fluid**, **Minimal**, **Off**).
 - **Live streams, Premieres & Shorts**: Always joins live streams at the **live edge** with an easy-to-hit `LIVE` jump badge, HLS quality picker, live chat, upcoming waiting slates (background thumbnail + local timezone), real-time concurrent viewer counts (thumbnail, player, miniplayer, PiP), Shorts vertical player with quick **Auto-scroll** toggle, and optional Shorts date & view count.
 - **Smart channel management**: Local or Google-synced subscriptions, **Favorite channels**, automatic status tracking & dedicated channel tabs for **Live** (including active Premieres), **Scheduled live** (including upcoming Premieres, sorted by shortest wait time and hiding overdue events), **New videos**, **Inactive channels** (including Shorts), and **Deleted / Terminated channels** with bulk unsubscribe.
@@ -37,7 +40,7 @@
 - **Free music recognition**: YouTube Content ID *Music in this video* plus pure-Rust **Shazam v2** acoustic fingerprinting right from the player bar (no API key).
 - **Offline viewing & downloads**: Dedicated **Offline videos** library (enabled by default at 720p) with automatic offline mode, native folder pickers for download & offline directories, disk usage dashboard (GB/% & Bar/Pie charts), customizable warning/lock limits, and multi-track/subtitle downloads via `yt-dlp` & `FFmpeg`.
 - **Clean 8-section Settings & 16 synced languages**: Organized into 8 logical sections with grouped sub-cards, unclipped auto-scrolling dropdowns that keep the active selection in view, customizable keyboard shortcuts, and live search across all settings; fully localized in **16 languages** (`en`, `vi`, `ar`, `az`, `de`, `es-419`, `fr`, `ja`, `kk`, `pl`, `pt`, `ru`, `tr`, `uk`, `zh-CN`, `zh-TW`).
-- **Hardened security & Portable mode**: No background self-updater; pinned YouTube JS challenge solver (`yt-dlp/ejs 0.9+`) verified via SHA-256 and executed sandboxed (zero-permission Deno with automatic fallback to built-in QuickJS) with manual/on-failure-only updates; strict `http`/`https` link validation and safe archive extraction. Drop an empty `streamtube.portable` file next to the executable to keep `config/`, `offline/`, `yt-dlp/`, and `ffmpeg/` self-contained.
+- **Hardened security & Portable mode**: No background self-updater; pinned YouTube JS challenge solver (`yt-dlp/ejs 0.9+`) verified via SHA-256 and executed sandboxed (zero-permission Deno with automatic fallback to built-in QuickJS) with manual/on-failure-only updates; strict `http`/`https` link validation and safe archive extraction. Drop an empty `streamtube.portable` file next to the executable to keep `config/`, `offline/`, `tinyasr/`, `yt-dlp/`, and `ffmpeg/` self-contained.
 
 ## Install
 
@@ -56,7 +59,7 @@ New-Item -ItemType File -Path .\streamtube.portable
 touch ./streamtube.portable
 ```
 
-All config/database files (`config/`), tools (`yt-dlp/`, `ffmpeg/`), and offline videos (`offline/`) stay inside the executable folder. Delete the file to return to normal mode.
+All config/database files (`config/`), voice search models (`tinyasr/`), tools (`yt-dlp/`, `ffmpeg/`), and offline videos (`offline/`) stay inside the executable folder. Delete the file to return to normal mode.
 
 ## Build from source
 
@@ -68,9 +71,18 @@ cd Stream-Tube-Desktop
 cargo build --release
 ```
 
+To compile without on-device voice search (`tinyasr` / `cpal`), pass `--no-default-features`:
+
+```powershell
+cargo build --release --no-default-features
+```
+
 On Linux, install the dependencies listed in [`.github/workflows/linux.yml`](.github/workflows/linux.yml) before running `cargo build --release`.
 
 ## License
 
-[MIT](LICENSE) · Independent project, not affiliated with YouTube or Google.
-*(Full detailed feature list archived in [README.backup.md](README.backup.md).)*
+- **Source code**: [MIT](LICENSE)
+- **Default prebuilt binaries**: Subject to **GNU GPL v3.0 or later** due to statically linked [tinyasr](assets/licenses/tinyasr-LICENSE.txt) (`GPL-3.0-or-later`, omit with `--no-default-features`) and bundled [libmpv](assets/licenses/libmpv-LICENSE.txt) (`GPLv3` on Windows).
+- **Third-party notices**: See [assets/licenses/THIRD_PARTY_LICENSES.md](assets/licenses/THIRD_PARTY_LICENSES.md).
+
+Independent project, not affiliated with YouTube or Google. *(Full detailed feature list archived in [README.backup.md](README.backup.md).)*
