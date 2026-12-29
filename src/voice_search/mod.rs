@@ -45,8 +45,12 @@ pub enum VoiceOutcome {
 /// pulses and download progress only notify observers of this entity.
 pub struct VoiceSearchState {
     status: VoiceUiStatus,
+    primary_asr: &'static str,
     lang_label: &'static str,
+    secondary_label: Option<&'static str>,
+    detected_lang_label: Option<&'static str>,
     draft: session::VoiceDraft,
+    suggestions: Vec<String>,
     cancel: Option<Arc<AtomicBool>>,
     manual_stop: Option<Arc<AtomicBool>>,
     _session_task: Option<Task<()>>,
@@ -59,8 +63,12 @@ impl VoiceSearchState {
     pub fn new() -> Self {
         Self {
             status: VoiceUiStatus::Idle,
+            primary_asr: "",
             lang_label: "",
+            secondary_label: None,
+            detected_lang_label: None,
             draft: session::VoiceDraft::default(),
+            suggestions: Vec::new(),
             cancel: None,
             manual_stop: None,
             _session_task: None,
@@ -72,12 +80,24 @@ impl VoiceSearchState {
         self.status
     }
 
+    pub fn primary_asr(&self) -> &'static str {
+        self.primary_asr
+    }
+
     pub fn lang_label(&self) -> &'static str {
-        self.lang_label
+        self.detected_lang_label.unwrap_or(self.lang_label)
+    }
+
+    pub fn secondary_label(&self) -> Option<&'static str> {
+        self.secondary_label
     }
 
     pub fn draft(&self) -> &session::VoiceDraft {
         &self.draft
+    }
+
+    pub fn suggestions(&self) -> &[String] {
+        &self.suggestions
     }
 
     pub fn is_active(&self) -> bool {
@@ -99,6 +119,21 @@ impl VoiceSearchState {
         }
     }
 
+    /// Immediately picks a YouTube suggestion chip from `VoiceOverlay`, cancelling the active
+    /// mic session and submitting the selected query.
+    pub fn pick_suggestion(&mut self, query: String, cx: &mut Context<Self>) {
+        self.cancel(cx);
+        cx.emit(VoiceOutcome::Submit(query));
+    }
+
+    /// Switches `Settings::voice_search_lang` from a quick pill in `VoiceOverlay` and restarts
+    /// the listening session immediately in the chosen language.
+    pub fn switch_language_and_restart(&mut self, lang_code: String, window: &mut Window, cx: &mut Context<Self>) {
+        crate::store::update_settings(|s| s.voice_search_lang = lang_code);
+        self.cancel(cx);
+        self.toggle(window, cx);
+    }
+
     /// Cancels an active download or listening session immediately without submitting.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         if let Some(c) = self.cancel.take() {
@@ -107,6 +142,8 @@ impl VoiceSearchState {
         self.manual_stop = None;
         self._session_task = None;
         self.draft = session::VoiceDraft::default();
+        self.suggestions.clear();
+        self.detected_lang_label = None;
         if self.status != VoiceUiStatus::Idle {
             self.status = VoiceUiStatus::Idle;
             cx.notify();
@@ -149,23 +186,38 @@ impl VoiceSearchState {
 
             let settings = crate::store::settings_snapshot();
             let (pack, asr_lang, lang_label) = catalog::resolve_voice_target(&settings.voice_search_lang, settings.app_language);
+            let secondary = catalog::resolve_secondary_target(asr_lang, &settings.voice_search_secondary_lang);
+            let target = session::SessionTarget {
+                primary_pack: pack.id,
+                primary_asr: asr_lang,
+                secondary: secondary.map(|(p, a, l)| (p.id, a, l)),
+                auto_correct: settings.voice_search_auto_correct,
+            };
             let cancel = Arc::new(AtomicBool::new(false));
             let manual_stop = Arc::new(AtomicBool::new(false));
             let (tx, mut rx) = futures::channel::mpsc::unbounded();
 
+            self.primary_asr = asr_lang;
             self.lang_label = lang_label;
+            self.secondary_label = secondary.map(|(_, _, l)| l);
+            self.detected_lang_label = None;
             self.draft = session::VoiceDraft::default();
+            self.suggestions.clear();
             self.cancel = Some(Arc::clone(&cancel));
             self.manual_stop = Some(Arc::clone(&manual_stop));
             self._idle_sweep_task = None;
-            self.status = if models::is_pack_ready(pack.id) {
+            let ready = models::is_pack_ready(pack.id)
+                && secondary.is_none_or(|(sp, _, _)| {
+                    sp.id == pack.id || (models::is_lid_installed() && models::is_pack_ready(sp.id))
+                });
+            self.status = if ready {
                 VoiceUiStatus::Loading
             } else {
                 VoiceUiStatus::Downloading { pack_id: pack.id, progress: 0.0 }
             };
             cx.notify();
 
-            session::spawn_voice_session(pack.id, asr_lang, cancel, manual_stop, tx);
+            session::spawn_voice_session(target, cancel, manual_stop, tx);
 
             self._session_task = Some(cx.spawn_in(window, async move |this, cx| {
                 use futures::StreamExt;
@@ -182,6 +234,8 @@ impl VoiceSearchState {
                         }
                         session::WorkerMessage::MicStarted => {
                             state.draft = session::VoiceDraft::default();
+                            state.suggestions.clear();
+                            state.detected_lang_label = None;
                             state.status = VoiceUiStatus::Listening { level: 0.0 };
                             cx.notify();
                             cx.emit(VoiceOutcome::MicStarted);
@@ -197,6 +251,16 @@ impl VoiceSearchState {
                             state.draft = draft;
                             cx.notify();
                             cx.emit(VoiceOutcome::Partial(full));
+                        }
+                        session::WorkerMessage::Suggestions(list) => {
+                            if state.suggestions != list {
+                                state.suggestions = list;
+                                cx.notify();
+                            }
+                        }
+                        session::WorkerMessage::DetectedLanguage(label) => {
+                            state.detected_lang_label = Some(label);
+                            cx.notify();
                         }
                         session::WorkerMessage::Processing => {
                             state.status = VoiceUiStatus::Processing;
@@ -231,6 +295,8 @@ impl VoiceSearchState {
         self.cancel = None;
         self.manual_stop = None;
         self.draft = session::VoiceDraft::default();
+        self.suggestions.clear();
+        self.detected_lang_label = None;
         self.status = VoiceUiStatus::Idle;
         self.schedule_idle_sweep(cx);
         cx.notify();

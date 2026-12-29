@@ -1333,5 +1333,14 @@
   "Listening… Speak now": "Đang nghe… Hãy nói từ khóa tìm kiếm",
   "Speak your search query…": "Hãy nói từ khóa bạn muốn tìm…",
   "Listening": "Đang nghe",
-  "Search now": "Tìm ngay"
+  "Search now": "Tìm ngay",
+  "Switch voice language": "Chuyển nhanh ngôn ngữ giọng nói",
+  "Automatic (English)": "Tự động (Tiếng Anh)",
+  "Off (single language)": "Tắt (chỉ một ngôn ngữ)",
+  "Secondary": "Phụ",
+  "Not downloaded (~4.4 MB)": "Chưa tải (~4.4 MB)",
+  "Bilingual auto-detect": "Tự nhận diện song ngữ",
+  "Automatically detect a second spoken language using tinylid (~4.4 MB)": "Tự động nhận diện ngôn ngữ nói thứ hai bằng tinylid (~4.4 MB)",
+  "Auto-correct with YouTube suggestions": "Tự động sửa lỗi bằng gợi ý YouTube",
+  "Refine mixed-language queries and show quick suggestion chips while speaking": "Chuẩn hóa truy vấn trộn ngôn ngữ và hiện gợi ý chọn nhanh khi đang nói"
 }

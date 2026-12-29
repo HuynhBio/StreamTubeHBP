@@ -3,6 +3,8 @@ use crate::i18n::AppLanguage;
 
 pub const HF_MODELS_BASE: &str = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models";
 pub const VAD_URL: &str = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/silero_vad.onnx.gz";
+pub const LID_URL: &str = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/tinylid.bin.gz";
+pub const SECONDARY_OFF: &str = "off";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VoiceLanguageOption {
@@ -73,7 +75,7 @@ pub fn find_pack(pack_id: &str) -> Option<&'static VoicePack> {
     PACKS.iter().find(|p| p.id == pack_id)
 }
 
-fn option_for_app_language(app_lang: AppLanguage) -> &'static VoiceLanguageOption {
+pub fn option_for_app_language(app_lang: AppLanguage) -> &'static VoiceLanguageOption {
     let code = match app_lang {
         AppLanguage::English => "en",
         AppLanguage::SpanishLatinAmerica => "es-419",
@@ -112,6 +114,74 @@ pub fn resolve_voice_target(setting_lang: &str, app_lang: AppLanguage) -> (&'sta
     };
     let pack = find_pack(opt.pack_id).unwrap_or(&PACKS[0]);
     (pack, opt.asr_lang, opt.label)
+}
+
+/// Resolves the optional secondary language for bilingual Auto-LID (`tinylid`) mode.
+/// - `"off"` disables bilingual mode.
+/// - `""` (Auto) enables English (`en`) automatically whenever the primary language is non-English.
+/// - An explicit code enables that language if it differs from `primary_asr_lang`.
+pub fn resolve_secondary_target(
+    primary_asr_lang: &str,
+    secondary_setting: &str,
+) -> Option<(&'static VoicePack, &'static str, &'static str)> {
+    let trimmed = secondary_setting.trim();
+    if trimmed.eq_ignore_ascii_case(SECONDARY_OFF) {
+        return None;
+    }
+    let opt = if trimmed.is_empty() {
+        if primary_asr_lang.eq_ignore_ascii_case("en") {
+            return None;
+        }
+        LANGUAGE_OPTIONS.iter().find(|o| o.code == "en")?
+    } else {
+        LANGUAGE_OPTIONS.iter().find(|o| o.code.eq_ignore_ascii_case(trimmed))?
+    };
+    if opt.asr_lang.eq_ignore_ascii_case(primary_asr_lang) {
+        return None;
+    }
+    let pack = find_pack(opt.pack_id)?;
+    Some((pack, opt.asr_lang, opt.label))
+}
+
+/// Short uppercase pill tag (e.g. `"VI"`, `"EN"`, `"JA"`) for quick language switching.
+pub fn short_tag(asr_lang: &str) -> &'static str {
+    match asr_lang {
+        "vi" => "VI",
+        "en" => "EN",
+        "ja" => "JA",
+        "zh" => "ZH",
+        "ko" => "KO",
+        "ru" => "RU",
+        "uk" => "UK",
+        "fr" => "FR",
+        "de" => "DE",
+        "es" => "ES",
+        "pt" => "PT",
+        "it" => "IT",
+        "id" => "ID",
+        "th" => "TH",
+        "ar" => "AR",
+        "tr" => "TR",
+        "az" => "AZ",
+        "pl" => "PL",
+        "kk" => "KK",
+        "hi" => "HI",
+        "nl" => "NL",
+        _ => "ASR",
+    }
+}
+
+/// Returns the option code (`Settings::voice_search_lang`) matching `asr_lang` (preferring `app_lang` on ties).
+pub fn option_code_for_asr(asr_lang: &str, app_lang: AppLanguage) -> &'static str {
+    let app_opt = option_for_app_language(app_lang);
+    if app_opt.asr_lang.eq_ignore_ascii_case(asr_lang) {
+        return app_opt.code;
+    }
+    LANGUAGE_OPTIONS
+        .iter()
+        .find(|o| o.asr_lang.eq_ignore_ascii_case(asr_lang))
+        .map(|o| o.code)
+        .unwrap_or("en")
 }
 
 #[cfg(test)]
@@ -165,5 +235,23 @@ mod tests {
         for opt in LANGUAGE_OPTIONS {
             assert!(find_pack(opt.pack_id).is_some(), "option {} references missing pack {}", opt.code, opt.pack_id);
         }
+    }
+
+    #[test]
+    fn bilingual_secondary_target_defaults_to_english_for_non_english_and_respects_off() {
+        let sec = resolve_secondary_target("vi", "").expect("vi should auto-pair with en");
+        assert_eq!(sec.0.id, "en-es-it-pt");
+        assert_eq!(sec.1, "en");
+
+        // Primary English has no redundant default secondary language
+        assert!(resolve_secondary_target("en", "").is_none());
+        // Explicit "off" disables bilingual mode
+        assert!(resolve_secondary_target("vi", "off").is_none());
+        // Explicit secondary matching primary is ignored
+        assert!(resolve_secondary_target("vi", "vi").is_none());
+        // Explicit secondary different from primary works
+        let ja = resolve_secondary_target("vi", "ja").expect("vi + ja");
+        assert_eq!(ja.0.id, "ja");
+        assert_eq!(ja.1, "ja");
     }
 }

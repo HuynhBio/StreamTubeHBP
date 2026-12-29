@@ -1332,5 +1332,14 @@
   "Listening… Speak now": "Listening… Speak now",
   "Speak your search query…": "Speak your search query…",
   "Listening": "Listening",
-  "Search now": "Search now"
+  "Search now": "Search now",
+  "Switch voice language": "Switch voice language",
+  "Automatic (English)": "Automatic (English)",
+  "Off (single language)": "Off (single language)",
+  "Secondary": "Secondary",
+  "Not downloaded (~4.4 MB)": "Not downloaded (~4.4 MB)",
+  "Bilingual auto-detect": "Bilingual auto-detect",
+  "Automatically detect a second spoken language using tinylid (~4.4 MB)": "Automatically detect a second spoken language using tinylid (~4.4 MB)",
+  "Auto-correct with YouTube suggestions": "Auto-correct with YouTube suggestions",
+  "Refine mixed-language queries and show quick suggestion chips while speaking": "Refine mixed-language queries and show quick suggestion chips while speaking"
 }

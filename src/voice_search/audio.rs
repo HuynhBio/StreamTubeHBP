@@ -26,9 +26,70 @@ impl From<&tinyasr::Word> for WordPiece {
 pub struct Resampler16k {
     in_rate: u32,
     channels: usize,
-    step: f64,
-    bucket_sum: f64,
-    bucket_time: f64,
+    ratio: f64,
+    pos: f64,
+    prev: f32,
+    prev2: f32,
+    has_prev: bool,
+    frontend: AudioFrontend,
+}
+
+/// Lightweight speech front-end at 16 kHz:
+/// 1) 1st-order 80 Hz high-pass filter to remove 50/60 Hz mains hum and fan/desk rumble.
+/// 2) Soft Auto-Gain Control (AGC) with noise gate + smooth tanh limiter so distant/quiet
+///    speech hits the INT4 model's optimal dynamic range without boosting background silence.
+pub struct AudioFrontend {
+    hp_alpha: f32,
+    hp_prev_in: f32,
+    hp_prev_out: f32,
+    env: f32,
+    gain: f32,
+}
+
+impl AudioFrontend {
+    pub fn new(sample_rate: u32) -> Self {
+        let sr = sample_rate.max(1) as f32;
+        let rc = 1.0 / (2.0 * std::f32::consts::PI * 80.0);
+        let dt = 1.0 / sr;
+        let hp_alpha = rc / (rc + dt);
+        Self {
+            hp_alpha,
+            hp_prev_in: 0.0,
+            hp_prev_out: 0.0,
+            env: 0.0,
+            gain: 1.0,
+        }
+    }
+
+    #[inline]
+    pub fn process_sample(&mut self, x: f32) -> f32 {
+        // 1. 80 Hz high-pass filter
+        let hp = self.hp_alpha * (self.hp_prev_out + x - self.hp_prev_in);
+        self.hp_prev_in = x;
+        self.hp_prev_out = hp;
+
+        // 2. Smooth amplitude envelope (fast attack, gentle release)
+        let abs = hp.abs();
+        let coeff = if abs > self.env { 0.015 } else { 0.0008 };
+        self.env += coeff * (abs - self.env);
+
+        // 3. Noise-gated soft AGC: only boost when speech-like energy is present (> 0.008)
+        let target_gain = if self.env > 0.008 {
+            (0.22 / self.env).clamp(1.0, 4.0)
+        } else {
+            1.0
+        };
+        let g_coeff = if target_gain < self.gain { 0.02 } else { 0.0015 };
+        self.gain += g_coeff * (target_gain - self.gain);
+
+        // 4. Soft limiter above 0.85 to preserve waveform shape without hard digital clipping
+        let y = hp * self.gain;
+        if y.abs() > 0.85 {
+            y.signum() * (0.85 + 0.15 * ((y.abs() - 0.85) / 0.15).tanh())
+        } else {
+            y
+        }
+    }
 }
 
 impl Resampler16k {
@@ -37,14 +98,18 @@ impl Resampler16k {
         Self {
             in_rate: rate,
             channels: usize::from(channels.max(1)),
-            step: rate as f64 / TARGET_SAMPLE_RATE as f64,
-            bucket_sum: 0.0,
-            bucket_time: 0.0,
+            ratio: rate as f64 / TARGET_SAMPLE_RATE as f64,
+            pos: 0.0,
+            prev: 0.0,
+            prev2: 0.0,
+            has_prev: false,
+            frontend: AudioFrontend::new(TARGET_SAMPLE_RATE),
         }
     }
 
-    /// Downmixes interleaved `channels` samples to mono, applies fractional boxcar anti-aliased
-    /// resampling to 16 kHz, appends to `out`, and returns the RMS level in `0.0..=1.0`.
+    /// Downmixes interleaved `channels` samples to mono, applies light anti-aliasing + linear
+    /// resampling to 16 kHz and the 80 Hz high-pass / Soft AGC speech front-end, appends to `out`,
+    /// and returns the raw input RMS level in `0.0..=1.0`.
     pub fn process_f32(&mut self, interleaved: &[f32], out: &mut Vec<f32>) -> f32 {
         let ch = self.channels;
         let frames = interleaved.len() / ch;
@@ -52,8 +117,9 @@ impl Resampler16k {
             return 0.0;
         }
         let inv_ch = 1.0 / ch as f32;
-        let step = self.step;
+        let ratio = self.ratio;
         let passthrough = self.in_rate == TARGET_SAMPLE_RATE;
+        let downsample = self.in_rate > TARGET_SAMPLE_RATE;
         let mut sum_sq = 0.0_f64;
 
         for frame in interleaved.chunks_exact(ch) {
@@ -67,26 +133,35 @@ impl Resampler16k {
             sum_sq += (mono as f64) * (mono as f64);
 
             if passthrough {
-                out.push(mono);
+                out.push(self.frontend.process_sample(mono));
                 continue;
             }
 
-            let mut left = 1.0_f64;
-            let x = mono as f64;
-            while left > 1e-9 {
-                let need = step - self.bucket_time;
-                if left + 1e-12 >= need {
-                    let total = self.bucket_sum + x * need;
-                    out.push(((total / step) as f32).clamp(-1.0, 1.0));
-                    left = (left - need).max(0.0);
-                    self.bucket_sum = 0.0;
-                    self.bucket_time = 0.0;
+            // 3-tap binomial low-pass [0.25, 0.5, 0.25] before downsampling reduces aliasing
+            // while preserving crisp 3–7 kHz speech consonants better than a wide boxcar average.
+            let cur = if !self.has_prev {
+                self.has_prev = true;
+                self.prev2 = mono;
+                self.prev = mono;
+                mono
+            } else {
+                let filtered = if downsample {
+                    0.25 * self.prev2 + 0.5 * self.prev + 0.25 * mono
                 } else {
-                    self.bucket_sum += x * left;
-                    self.bucket_time += left;
-                    left = 0.0;
-                }
+                    mono
+                };
+                self.prev2 = self.prev;
+                filtered
+            };
+
+            while self.pos < 1.0 {
+                let frac = self.pos as f32;
+                let sample = self.prev + (cur - self.prev) * frac;
+                out.push(self.frontend.process_sample(sample));
+                self.pos += ratio;
             }
+            self.pos -= 1.0;
+            self.prev = cur;
         }
 
         ((sum_sq / frames as f64).sqrt() as f32).clamp(0.0, 1.0)
@@ -321,5 +396,40 @@ mod tests {
         assert_eq!(u16_to_f32(32_768), 0.0);
         assert!((u16_to_f32(u16::MAX) - 1.0).abs() < 1e-3);
         assert!((u16_to_f32(0) + 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn audio_frontend_removes_dc_rumble_and_boosts_quiet_speech_without_boosting_silence() {
+        // 1. High-pass rejects DC offset almost completely after settle
+        let mut fe_dc = AudioFrontend::new(TARGET_SAMPLE_RATE);
+        let mut last = 0.0_f32;
+        for _ in 0..4000 {
+            last = fe_dc.process_sample(0.5);
+        }
+        assert!(last.abs() < 0.02, "DC offset should be attenuated, got {last}");
+
+        // 2. Quiet 1 kHz speech (0.03 peak) gets softly boosted by AGC without clipping
+        let mut fe_quiet = AudioFrontend::new(TARGET_SAMPLE_RATE);
+        let mut out_peak = 0.0_f32;
+        for i in 0..8000 {
+            let x = (2.0 * std::f32::consts::PI * 1000.0 * (i as f32 / 16_000.0)).sin() * 0.03;
+            let y = fe_quiet.process_sample(x);
+            if i > 4000 {
+                out_peak = out_peak.max(y.abs());
+            }
+        }
+        assert!(out_peak > 0.08 && out_peak <= 0.35, "expected soft AGC boost on quiet speech, got {out_peak}");
+
+        // 3. Background silence (0.001) stays unboosted (gain stays ~1.0)
+        let mut fe_noise = AudioFrontend::new(TARGET_SAMPLE_RATE);
+        let mut noise_peak = 0.0_f32;
+        for i in 0..4000 {
+            let x = (2.0 * std::f32::consts::PI * 1000.0 * (i as f32 / 16_000.0)).sin() * 0.001;
+            let y = fe_noise.process_sample(x);
+            if i > 2000 {
+                noise_peak = noise_peak.max(y.abs());
+            }
+        }
+        assert!(noise_peak < 0.002, "noise gate must not amplify silence, got {noise_peak}");
     }
 }

@@ -75,6 +75,7 @@ pub struct SettingsPage {
     counts_requested: Option<u64>,
     voice_packs_bytes: std::collections::HashMap<&'static str, u64>,
     voice_vad_ready: bool,
+    voice_lid_bytes: Option<u64>,
     voice_gen: Option<u64>,
     voice_requested: Option<u64>,
     _subs: Vec<Subscription>,
@@ -216,6 +217,7 @@ impl SettingsPage {
             counts_requested: None,
             voice_packs_bytes: std::collections::HashMap::new(),
             voice_vad_ready: false,
+            voice_lid_bytes: None,
             voice_gen: None,
             voice_requested: None,
             _subs: subs,
@@ -238,17 +240,18 @@ impl SettingsPage {
         }
         self.voice_requested = Some(generation);
         cx.spawn(async move |this, cx| {
-            let (vad_ready, map) = cx
+            let (vad_ready, lid_bytes, map) = cx
                 .background_executor()
                 .spawn(async move {
                     let vad = crate::voice_search::models::is_vad_installed();
+                    let lid = crate::voice_search::models::installed_lid_bytes();
                     let mut map = std::collections::HashMap::new();
                     for pack in crate::voice_search::catalog::PACKS {
                         if let Some(bytes) = crate::voice_search::models::installed_pack_bytes(pack.id) {
                             map.insert(pack.id, bytes);
                         }
                     }
-                    (vad, map)
+                    (vad, lid, map)
                 })
                 .await;
             let _ = this.update(cx, |t, cx| {
@@ -257,6 +260,7 @@ impl SettingsPage {
                 }
                 if t.voice_gen.is_none_or(|g| g <= generation) {
                     t.voice_vad_ready = vad_ready;
+                    t.voice_lid_bytes = lid_bytes;
                     t.voice_packs_bytes = map;
                     t.voice_gen = Some(generation);
                     cx.notify();
@@ -299,20 +303,72 @@ impl SettingsPage {
         self.select("voice-lang", label, 300., items, |s, v| s.voice_search_lang = v, cx)
     }
 
+    fn voice_secondary_language(&self, current: &str, primary_asr: &str, cx: &mut Context<Self>) -> AnyElement {
+        let trimmed = current.trim();
+        let auto_label = t("Automatic (English)").to_string();
+        let auto_sub = if primary_asr.eq_ignore_ascii_case("en") {
+            t("Off").to_string()
+        } else {
+            "English".to_string()
+        };
+        let off_label = t("Off (single language)").to_string();
+        let mut label = if trimmed.is_empty() {
+            format!("{auto_label} — {auto_sub}")
+        } else if trimmed.eq_ignore_ascii_case(crate::voice_search::catalog::SECONDARY_OFF) {
+            off_label.clone()
+        } else {
+            String::new()
+        };
+        let mut items = Vec::with_capacity(crate::voice_search::catalog::LANGUAGE_OPTIONS.len() + 2);
+        items.push((auto_label, auto_sub, trimmed.is_empty(), String::new()));
+        items.push((
+            off_label,
+            String::new(),
+            trimmed.eq_ignore_ascii_case(crate::voice_search::catalog::SECONDARY_OFF),
+            crate::voice_search::catalog::SECONDARY_OFF.to_string(),
+        ));
+        for opt in crate::voice_search::catalog::LANGUAGE_OPTIONS {
+            if opt.asr_lang.eq_ignore_ascii_case(primary_asr) {
+                continue;
+            }
+            let selected = trimmed.eq_ignore_ascii_case(opt.code);
+            if selected {
+                label = opt.label.to_string();
+            }
+            items.push((
+                opt.label.to_string(),
+                opt.pack_id.to_string(),
+                selected,
+                opt.code.to_string(),
+            ));
+        }
+        if label.is_empty() {
+            label = t("Automatic (English)").to_string();
+        }
+        self.select("voice-sec-lang", label, 300., items, |s, v| s.voice_search_secondary_lang = v, cx)
+    }
+
     fn render_voice_search_group(&self, s: &Settings, cx: &mut Context<Self>) -> Option<Div> {
         if !crate::voice_search::is_supported() {
             return None;
         }
         let p = pal(cx);
-        let (active_pack, _, _) = crate::voice_search::catalog::resolve_voice_target(&s.voice_search_lang, s.app_language);
+        let (active_pack, primary_asr, _) = crate::voice_search::catalog::resolve_voice_target(&s.voice_search_lang, s.app_language);
+        let secondary_target = crate::voice_search::catalog::resolve_secondary_target(primary_asr, &s.voice_search_secondary_lang);
+        let secondary_pack_id = secondary_target.map(|(pack, _, _)| pack.id).filter(|&id| id != active_pack.id);
         let models_dir = crate::voice_search::models::models_dir();
         let models_dir_display = models_dir.display().to_string();
         let vad_ready = self.voice_vad_ready;
 
-        // Show the active pack first, followed by any other installed or downloading packs.
+        // Show active primary pack, then distinct secondary pack (if bilingual), followed by other installed/downloading packs.
         let mut shown_packs: Vec<&'static crate::voice_search::catalog::VoicePack> = vec![active_pack];
+        if let Some((sec_pack, _, _)) = secondary_target
+            && sec_pack.id != active_pack.id
+        {
+            shown_packs.push(sec_pack);
+        }
         for pack in crate::voice_search::catalog::PACKS {
-            if pack.id != active_pack.id
+            if !shown_packs.iter().any(|existing| existing.id == pack.id)
                 && (self.voice_packs_bytes.contains_key(pack.id)
                     || crate::voice_search::pack_download_progress(pack.id).is_some())
             {
@@ -324,6 +380,7 @@ impl SettingsPage {
         for pack in shown_packs {
             let pack_id = pack.id;
             let is_active = pack_id == active_pack.id;
+            let is_secondary = secondary_pack_id == Some(pack_id);
             let installed_bytes = self.voice_packs_bytes.get(pack_id).copied();
             let dl_progress = crate::voice_search::pack_download_progress(pack_id);
             let ready = vad_ready && installed_bytes.is_some();
@@ -449,6 +506,21 @@ impl SettingsPage {
                                                 .text_color(p.accent)
                                                 .child(t("Active").to_string()),
                                         )
+                                    })
+                                    .when(is_secondary, |d| {
+                                        d.child(
+                                            div()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .bg(p.surface_3)
+                                                .border_1()
+                                                .border_color(p.border_subtle)
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(p.text_secondary)
+                                                .child(t("Secondary").to_string()),
+                                        )
                                     }),
                             )
                             .child(div().text_xs().text_color(p.text_secondary).child(format!("{pack_id}.tzf · {status_text}"))),
@@ -456,6 +528,28 @@ impl SettingsPage {
                     .child(div().flex_none().child(action_el)),
             );
         }
+
+        let lid_status: Option<AnyElement> = (secondary_pack_id.is_some() || self.voice_lid_bytes.is_some()).then(|| {
+            let status = if let Some(bytes) = self.voice_lid_bytes {
+                let mb = bytes as f64 / (1024.0 * 1024.0);
+                tf!("Installed ({0} MB)", format_args!("{mb:.1}"))
+            } else {
+                t("Not downloaded (~4.4 MB)").to_string()
+            };
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_3()
+                .py_1p5()
+                .rounded(p.metrics.radius_control)
+                .bg(p.surface_1)
+                .border_1()
+                .border_color(p.border_subtle)
+                .child(div().text_xs().text_color(p.text_secondary).child(format!("tinylid.bin · {status}")))
+                .into_any_element()
+        });
 
         let dir_for_open = models_dir.clone();
         let footer = div()
@@ -496,10 +590,22 @@ impl SettingsPage {
                     self.voice_language(&s.voice_search_lang, s.app_language, cx),
                     cx,
                 ))
+                .child(row(
+                    "Bilingual auto-detect",
+                    "Automatically detect a second spoken language using tinylid (~4.4 MB)",
+                    self.voice_secondary_language(&s.voice_search_secondary_lang, primary_asr, cx),
+                    cx,
+                ))
+                .child(row(
+                    "Auto-correct with YouTube suggestions",
+                    "Refine mixed-language queries and show quick suggestion chips while speaking",
+                    switch("voice-search-autocorrect", s.voice_search_auto_correct, |s, v| s.voice_search_auto_correct = v, cx),
+                    cx,
+                ))
                 .child(stacked_row(
                     "Voice model packs",
                     "Models are stored locally in the tinyasr folder (~35 MB per pack) and unloaded from RAM when idle",
-                    div().flex().flex_col().gap_2().child(pack_rows).child(footer),
+                    div().flex().flex_col().gap_2().child(pack_rows).children(lid_status).child(footer),
                     cx,
                 ))
             },

@@ -347,6 +347,12 @@ pub struct Settings {
     /// language override for voice search ("" = follow app language)
     #[serde(default)]
     pub voice_search_lang: String,
+    /// secondary language for bilingual Auto-LID ("" = auto English when primary != en, "off" = disabled)
+    #[serde(default)]
+    pub voice_search_secondary_lang: String,
+    /// auto-refine mixed-language queries using YouTube Search Suggestions
+    #[serde(default = "default_true")]
+    pub voice_search_auto_correct: bool,
     /// temporarily mute playing videos while microphone is listening
     #[serde(default = "default_true")]
     pub voice_search_mute_player: bool,
@@ -534,6 +540,8 @@ impl Default for Settings {
             shortcuts: HashMap::new(),
             voice_search_enabled: true,
             voice_search_lang: String::new(),
+            voice_search_secondary_lang: String::new(),
+            voice_search_auto_correct: true,
             voice_search_mute_player: true,
         }
     }
@@ -2739,6 +2747,8 @@ mod audit_security_and_logic_tests {
         let def = Settings::default();
         assert!(def.voice_search_enabled);
         assert_eq!(def.voice_search_lang, "");
+        assert_eq!(def.voice_search_secondary_lang, "");
+        assert!(def.voice_search_auto_correct);
         assert!(def.voice_search_mute_player);
 
         // Simulate a legacy settings.json written before voice_search_* fields existed
@@ -2746,11 +2756,15 @@ mod audit_security_and_logic_tests {
         let obj = legacy.as_object_mut().unwrap();
         obj.remove("voice_search_enabled");
         obj.remove("voice_search_lang");
+        obj.remove("voice_search_secondary_lang");
+        obj.remove("voice_search_auto_correct");
         obj.remove("voice_search_mute_player");
 
         let parsed: Settings = serde_json::from_value(legacy).unwrap();
         assert!(parsed.voice_search_enabled, "legacy config should enable voice search by default");
         assert_eq!(parsed.voice_search_lang, "");
+        assert_eq!(parsed.voice_search_secondary_lang, "");
+        assert!(parsed.voice_search_auto_correct);
         assert!(parsed.voice_search_mute_player, "legacy config should mute player during voice search by default");
     }
 }

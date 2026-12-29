@@ -9075,10 +9075,42 @@ impl Render for VoiceOverlay {
         }
         let p = pal(cx);
         let lang_label = state.lang_label();
+        let primary_asr = state.primary_asr();
+        let secondary_label = state.secondary_label();
         let draft = state.draft().clone();
+        let suggestions: Vec<String> = state.suggestions().to_vec();
         let has_text = !draft.full.is_empty();
         let voice_for_search = self.voice.clone();
         let app_for_cancel = self.app.clone();
+
+        // Build compact 2-language switcher pills (e.g. [VI | EN]) when listening.
+        let lang_pills: Option<(&'static str, &'static str, &'static str)> =
+            if matches!(status, VoiceUiStatus::Listening { .. }) && !primary_asr.is_empty() {
+                let s = store::settings_snapshot();
+                let alt_asr = crate::voice_search::catalog::resolve_secondary_target(
+                    primary_asr,
+                    &s.voice_search_secondary_lang,
+                )
+                .map(|(_, a, _)| a)
+                .or_else(|| {
+                    if primary_asr.eq_ignore_ascii_case("en") {
+                        let app_asr = crate::voice_search::catalog::option_for_app_language(s.app_language).asr_lang;
+                        (!app_asr.eq_ignore_ascii_case("en")).then_some(app_asr)
+                    } else {
+                        Some("en")
+                    }
+                });
+                alt_asr.map(|alt| {
+                    let cur_tag = crate::voice_search::catalog::short_tag(primary_asr);
+                    let alt_tag = crate::voice_search::catalog::short_tag(alt);
+                    let alt_code = crate::voice_search::catalog::option_code_for_asr(alt, s.app_language);
+                    (cur_tag, alt_tag, alt_code)
+                })
+            } else {
+                None
+            };
+        let voice_for_lang = self.voice.clone();
+        let voice_for_sug = self.voice.clone();
 
         let (meter_el, status_text): (AnyElement, String) = match status {
             VoiceUiStatus::Listening { level } => {
@@ -9093,6 +9125,8 @@ impl Render for VoiceOverlay {
                 );
                 let label = if lang_label.is_empty() {
                     t("Listening").to_string()
+                } else if let Some(sec) = secondary_label.filter(|&sec| sec != lang_label) {
+                    format!("{} · {lang_label} + {sec}", t("Listening"))
                 } else {
                     format!("{} · {lang_label}", t("Listening"))
                 };
@@ -9195,6 +9229,49 @@ impl Render for VoiceOverlay {
                             .flex_none()
                             .items_center()
                             .gap_1p5()
+                            .when_some(lang_pills, |d, (cur_tag, alt_tag, alt_code)| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .p(px(2.))
+                                        .rounded(p.metrics.radius_control)
+                                        .bg(p.surface_3)
+                                        .border_1()
+                                        .border_color(p.border_subtle)
+                                        .child(
+                                            div()
+                                                .px_1p5()
+                                                .py(px(2.))
+                                                .rounded(px(4.))
+                                                .bg(p.accent_soft)
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(p.accent)
+                                                .child(cur_tag),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("voice-ov-switch-lang")
+                                                .px_1p5()
+                                                .py(px(2.))
+                                                .rounded(px(4.))
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(p.text_secondary)
+                                                .cursor_pointer()
+                                                .hover(move |s| s.bg(p.hover).text_color(p.text_primary))
+                                                .tooltip(move |window, cx| Tooltip::new(t("Switch voice language")).build(window, cx))
+                                                .child(alt_tag)
+                                                .on_click(move |_, window, cx| {
+                                                    cx.stop_propagation();
+                                                    voice_for_lang.update(cx, |v, cx| {
+                                                        v.switch_language_and_restart(alt_code.to_string(), window, cx);
+                                                    });
+                                                }),
+                                        ),
+                                )
+                            })
                             .when(matches!(status, VoiceUiStatus::Listening { .. }) && has_text, |d| {
                                 d.child(
                                     div()
@@ -9242,6 +9319,42 @@ impl Render for VoiceOverlay {
             )
             .when(matches!(status, VoiceUiStatus::Listening { .. } | VoiceUiStatus::Processing), |d| {
                 d.child(transcript_el)
+            })
+            .when(matches!(status, VoiceUiStatus::Listening { .. }) && !suggestions.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .pt_0p5()
+                        .children(suggestions.into_iter().take(3).enumerate().map(move |(idx, sug)| {
+                            let voice = voice_for_sug.clone();
+                            let query = sug.clone();
+                            div()
+                                .id(("voice-ov-sug", idx))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .max_w(px(260.))
+                                .px_2p5()
+                                .py_1()
+                                .rounded_full()
+                                .bg(p.surface_2)
+                                .border_1()
+                                .border_color(p.border_subtle)
+                                .text_xs()
+                                .text_color(p.text_secondary)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(p.hover).border_color(p.accent.opacity(0.45)).text_color(p.text_primary))
+                                .child(icon("search").size_3().flex_none().text_color(p.text_muted))
+                                .child(div().truncate().child(sug))
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    voice.update(cx, |v, cx| v.pick_suggestion(query.clone(), cx));
+                                })
+                        })),
+                )
             })
             .into_any_element()
     }

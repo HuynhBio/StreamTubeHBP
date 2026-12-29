@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 pub const IDLE_TTL: Duration = Duration::from_secs(180);
 const MIN_VAD_BYTES: u64 = 100_000;
+const MIN_LID_BYTES: u64 = 500_000;
 const MIN_PACK_BYTES: u64 = 500_000;
+const MAX_CACHED_ASR_PACKS: usize = 2;
 
 static PART_SEQ: AtomicU64 = AtomicU64::new(1);
 static MODELS_GEN: AtomicU64 = AtomicU64::new(1);
@@ -33,6 +35,10 @@ pub fn vad_path() -> PathBuf {
     models_dir().join("silero_vad.onnx")
 }
 
+pub fn lid_path() -> PathBuf {
+    models_dir().join("tinylid.bin")
+}
+
 pub fn pack_path(pack_id: &str) -> Result<PathBuf> {
     if super::catalog::find_pack(pack_id).is_none() {
         bail!("unknown voice model pack: {pack_id}");
@@ -44,6 +50,17 @@ pub fn is_vad_installed() -> bool {
     std::fs::metadata(vad_path())
         .map(|m| m.is_file() && m.len() >= MIN_VAD_BYTES)
         .unwrap_or(false)
+}
+
+pub fn installed_lid_bytes() -> Option<u64> {
+    std::fs::metadata(lid_path())
+        .ok()
+        .filter(|m| m.is_file() && m.len() >= MIN_LID_BYTES)
+        .map(|m| m.len())
+}
+
+pub fn is_lid_installed() -> bool {
+    installed_lid_bytes().is_some()
 }
 
 pub fn installed_pack_bytes(pack_id: &str) -> Option<u64> {
@@ -64,51 +81,58 @@ struct IdleCacheEntry<T> {
     last_used: Instant,
 }
 
+/// Bounded LRU idle cache (holds up to `MAX_CACHED_ASR_PACKS` models for instant bilingual switching
+/// while automatically releasing all models after `IDLE_TTL`).
 struct IdleCache<T> {
-    entry: Option<IdleCacheEntry<T>>,
+    entries: Vec<IdleCacheEntry<T>>,
+    max_entries: usize,
 }
 
 impl<T> Default for IdleCache<T> {
     fn default() -> Self {
-        Self { entry: None }
+        Self { entries: Vec::new(), max_entries: MAX_CACHED_ASR_PACKS }
     }
 }
 
 impl<T: Clone> IdleCache<T> {
     fn get_at(&mut self, key: &str, now: Instant) -> Option<T> {
-        let e = self.entry.as_mut()?;
-        if e.key == key {
-            e.last_used = now;
-            Some(e.value.clone())
-        } else {
-            None
-        }
+        let e = self.entries.iter_mut().find(|e| e.key == key)?;
+        e.last_used = now;
+        Some(e.value.clone())
     }
 
     fn put_at(&mut self, key: String, value: T, now: Instant) {
-        self.entry = Some(IdleCacheEntry { key, value, last_used: now });
+        if let Some(existing) = self.entries.iter_mut().find(|e| e.key == key) {
+            existing.value = value;
+            existing.last_used = now;
+            return;
+        }
+        while self.entries.len() >= self.max_entries.max(1) {
+            if let Some((oldest_idx, _)) = self
+                .entries
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, e)| e.last_used)
+            {
+                self.entries.remove(oldest_idx);
+            } else {
+                break;
+            }
+        }
+        self.entries.push(IdleCacheEntry { key, value, last_used: now });
     }
 
     fn evict_key(&mut self, key: &str) -> bool {
-        if self.entry.as_ref().is_some_and(|e| e.key == key) {
-            self.entry = None;
-            true
-        } else {
-            false
-        }
+        let before = self.entries.len();
+        self.entries.retain(|e| e.key != key);
+        self.entries.len() < before
     }
 
     fn sweep_at(&mut self, now: Instant, ttl: Duration) -> bool {
-        if self
-            .entry
-            .as_ref()
-            .is_some_and(|e| now.saturating_duration_since(e.last_used) >= ttl)
-        {
-            self.entry = None;
-            true
-        } else {
-            false
-        }
+        let before = self.entries.len();
+        self.entries
+            .retain(|e| now.saturating_duration_since(e.last_used) < ttl);
+        self.entries.len() < before
     }
 }
 
@@ -116,6 +140,12 @@ impl<T: Clone> IdleCache<T> {
 fn model_cache() -> &'static Mutex<IdleCache<Arc<tinyasr::Models>>> {
     static CACHE: OnceLock<Mutex<IdleCache<Arc<tinyasr::Models>>>> = OnceLock::new();
     CACHE.get_or_init(Default::default)
+}
+
+#[cfg(feature = "voice-search")]
+fn lid_cache() -> &'static Mutex<IdleCache<Arc<tinyasr::lid::Model>>> {
+    static CACHE: OnceLock<Mutex<IdleCache<Arc<tinyasr::lid::Model>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(IdleCache { entries: Vec::new(), max_entries: 1 }))
 }
 
 pub fn delete_pack(pack_id: &str) -> Result<()> {
@@ -259,6 +289,89 @@ pub fn ensure_downloaded(
 }
 
 #[cfg(feature = "voice-search")]
+pub fn ensure_bilingual_downloaded(
+    primary_pack_id: &str,
+    secondary_pack_id: Option<&str>,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(f32),
+) -> Result<()> {
+    let need_vad = !is_vad_installed();
+    let need_primary = installed_pack_bytes(primary_pack_id).is_none();
+    let distinct_secondary = secondary_pack_id.filter(|&s| s != primary_pack_id);
+    let need_lid = distinct_secondary.is_some() && !is_lid_installed();
+    let need_secondary = distinct_secondary.is_some_and(|s| installed_pack_bytes(s).is_none());
+
+    if !need_vad && !need_primary && !need_lid && !need_secondary {
+        return Ok(());
+    }
+
+    let _serial = DOWNLOAD_LOCK.lock();
+    let need_vad = !is_vad_installed();
+    let need_primary = installed_pack_bytes(primary_pack_id).is_none();
+    let need_lid = distinct_secondary.is_some() && !is_lid_installed();
+    let need_secondary = distinct_secondary.is_some_and(|s| installed_pack_bytes(s).is_none());
+    if !need_vad && !need_primary && !need_lid && !need_secondary {
+        return Ok(());
+    }
+    if crate::offline::is_network_offline() {
+        bail!("{}", crate::i18n::t("You are offline. Connect to the internet to download the voice model."));
+    }
+
+    // Weight progress roughly by compressed download sizes: VAD ~2 MB, LID ~4.5 MB, ASR pack ~35 MB
+    let mut tasks: Vec<(&str, String, PathBuf, u64, f32)> = Vec::new();
+    if need_vad {
+        tasks.push(("vad", super::catalog::VAD_URL.to_string(), vad_path(), MIN_VAD_BYTES, 2.0));
+    }
+    if need_primary {
+        tasks.push(("primary", super::catalog::pack_url(primary_pack_id), pack_path(primary_pack_id)?, MIN_PACK_BYTES, 35.0));
+    }
+    if need_lid {
+        tasks.push(("lid", super::catalog::LID_URL.to_string(), lid_path(), MIN_LID_BYTES, 4.5));
+    }
+    if let Some(sec_id) = distinct_secondary.filter(|_| need_secondary) {
+        tasks.push(("secondary", super::catalog::pack_url(sec_id), pack_path(sec_id)?, MIN_PACK_BYTES, 35.0));
+    }
+
+    let total_w: f32 = tasks.iter().map(|t| t.4).sum::<f32>().max(1.0);
+    let mut done_w = 0.0_f32;
+    on_progress(0.0);
+    for (_, url, dest, min_bytes, weight) in tasks {
+        let base = done_w / total_w;
+        let span = weight / total_w;
+        unpack_gzip_stream_atomic(&dest, min_bytes, cancel, |out| {
+            crate::api::http::download_to(&url, out, |done, total| {
+                if let Some(t) = total.filter(|&t| t > 0) {
+                    on_progress(base + ((done as f32 / t as f32).clamp(0.0, 1.0)) * span);
+                }
+                !cancel.load(Ordering::Relaxed)
+            })
+        })?;
+        done_w += weight;
+    }
+    on_progress(1.0);
+    bump_models_generation();
+    Ok(())
+}
+
+#[cfg(feature = "voice-search")]
+pub fn get_or_load_lid() -> Result<Arc<tinyasr::lid::Model>> {
+    if let Some(cached) = lid_cache().lock().get_at("tinylid", Instant::now()) {
+        return Ok(cached);
+    }
+    let lid_bytes = std::fs::read(lid_path()).context("failed to read tinylid.bin")?;
+    let vad_bytes = std::fs::read(vad_path()).context("failed to read silero_vad.onnx")?;
+    let mut lid = tinyasr::lid::Model::from_bytes(&lid_bytes).map_err(anyhow::Error::msg)?;
+    lid.set_vad(&vad_bytes).map_err(anyhow::Error::msg)?;
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 4))
+        .unwrap_or(2);
+    lid.set_threads(threads);
+    let shared = Arc::new(lid);
+    lid_cache().lock().put_at("tinylid".to_string(), Arc::clone(&shared), Instant::now());
+    Ok(shared)
+}
+
+#[cfg(feature = "voice-search")]
 pub fn get_or_load_models(pack_id: &str) -> Result<Arc<tinyasr::Models>> {
     if let Some(cached) = model_cache().lock().get_at(pack_id, Instant::now()) {
         return Ok(cached);
@@ -282,7 +395,10 @@ pub fn get_or_load_models(pack_id: &str) -> Result<Arc<tinyasr::Models>> {
 pub fn sweep_idle_models_with_ttl(ttl: Duration) -> bool {
     #[cfg(feature = "voice-search")]
     {
-        model_cache().lock().sweep_at(Instant::now(), ttl)
+        let now = Instant::now();
+        let a = model_cache().lock().sweep_at(now, ttl);
+        let b = lid_cache().lock().sweep_at(now, ttl);
+        a || b
     }
     #[cfg(not(feature = "voice-search"))]
     {
